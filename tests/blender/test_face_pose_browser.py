@@ -138,3 +138,37 @@ def test_pose_browser_applies_the_same_native_pose_as_scene_api(rig_factory, com
         actual = instance.head_rig.pose.bones["FACIAL_C_Jaw"].matrix_basis
         for row, reference in zip(actual, expected, strict=True):
             assert tuple(row) == pytest.approx(tuple(reference), abs=1e-6)
+
+
+@pytest.mark.parametrize("mode", ["APPEND", "EDITABLE_LINK"])
+@pytest.mark.parametrize("use_eye_aim", [False, True])
+def test_pose_browser_preserves_eye_aim(empty_character_scene, mode, use_eye_aim):
+    from character_dna.utilities import import_face_board
+
+    instance = empty_character_scene.character_dna.rig_instance_list.add()
+    instance["name"] = "PoseTest"
+    instance["auto_evaluate"] = False
+    board = import_face_board(instance.name, bulk=True)
+    instance["face_board"] = board
+    instance["reference_mode"] = mode
+    settings = empty_character_scene.character_dna.face_board
+    settings.use_eye_aim = use_eye_aim
+    bones = board.pose.bones
+    placements = {
+        "CTRL_C_eyesAim": (0.1, 0.2, 0.3),
+        "CTRL_L_eyeAim": (0.01, 0, 0),
+        "CTRL_R_eyeAim": (-0.01, 0, 0),
+        "CTRL_convergenceSwitch": (0.015, 0, 0),
+    }
+    for name, location in placements.items():
+        bones[name].location = location
+
+    poses = {pose["name"]: pose["id"] for pose in callbacks.ensure_face_pose_metadata()}
+    # Shock stores the reported Z offset. Head Turn Up omits face controls entirely.
+    for name, eye_x in (("Surprise-04 Shock", 0), ("Neutral", 0), ("Look Left", 1), ("Head Turn Up", 0)):
+        settings.face_pose_previews = poses[name]
+        for control, location in placements.items():
+            assert tuple(bones[control].location) == pytest.approx(location), (name, control)
+        assert settings.use_eye_aim == use_eye_aim
+        for side in ("L", "R"):
+            assert bones[f"CTRL_{side}_eye"].location.x == pytest.approx(eye_x)

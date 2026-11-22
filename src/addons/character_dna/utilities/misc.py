@@ -28,6 +28,7 @@ from ..constants import (
     DEFAULT_UV_TOLERANCE,
     EXCLUDED_FACE_BOARD_CONTROLS,
     EYE_AIM_BONES,
+    FACE_BOARD_EXCLUDED_CONTROLS,
     FACE_BOARD_FILE_PATH,
     FACE_BOARD_NAME,
     FACE_BOARD_SWITCHES,
@@ -986,15 +987,12 @@ def extract_rig_instance_data_from_blend_file(blend_file_path: Path) -> tuple[di
     return {}, "Failed to extract rig instance data."
 
 
-def reset_face_board_controls(face_board_object: bpy.types.Object) -> None:
-    """Return a face board's expression controls to neutral.
-
-    Only leaf ``CTRL_`` bones are moved, so the panel's layout and switch bones keep the
-    positions that define the board itself.
-
-    Args:
-        face_board_object: The face board armature object.
-    """
+def reset_face_board_controls(
+    face_board_object: bpy.types.Object,
+    *,
+    excluded_controls: frozenset[str] = frozenset(FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS),
+) -> None:
+    """Clear leaf controls except those reserved for the board layout or by the caller."""
     if not face_board_object.pose:
         return
 
@@ -1002,9 +1000,17 @@ def reset_face_board_controls(face_board_object: bpy.types.Object) -> None:
         if (
             not pose_bone.bone.children
             and pose_bone.name.startswith("CTRL_")
-            and pose_bone.name not in FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS
+            and pose_bone.name not in excluded_controls
         ):
             pose_bone.location = Vector((0.0, 0.0, 0.0))
+
+
+def set_face_board_controls(face_board_object: bpy.types.Object, controls: dict[str, dict]) -> None:
+    """Apply the expression control locations stored in a face pose preset."""
+    for name, transform in controls.items():
+        bone = face_board_object.pose.bones.get(name)
+        if bone and name not in FACE_BOARD_EXCLUDED_CONTROLS:
+            bone.location = Vector(transform["location"])
 
 
 def duplicate_face_board(name: str) -> bpy.types.Object | None:

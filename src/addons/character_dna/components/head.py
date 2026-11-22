@@ -12,11 +12,7 @@ from mathutils import Euler, Vector
 
 # local imports
 from .. import utilities
-from ..constants import (
-    EXCLUDED_FACE_BOARD_CONTROLS,
-    FACE_BOARD_SWITCHES,
-    REGION_VERTEX_GROUP_PREFIX,
-)
+from ..constants import FACE_BOARD_EXCLUDED_CONTROLS, REGION_VERTEX_GROUP_PREFIX
 from ..fbx.reader import FbxAnimationClip
 from ..rig_definition import HeadRigDefinition
 from ..utilities import exclude_rig_instance_evaluation
@@ -315,13 +311,9 @@ class CharacterComponentHead(CharacterComponentBase):
         if self.rig_instance.head_rig:
             utilities.reset_pose(self.rig_instance.head_rig)
 
-        for pose_bone in self.rig_instance.face_board.pose.bones:
-            if (
-                not pose_bone.bone.children
-                and pose_bone.name.startswith("CTRL_")
-                and pose_bone.name not in FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS
-            ):
-                pose_bone.location = Vector((0.0, 0.0, 0.0))
+        utilities.reset_face_board_controls(
+            self.rig_instance.face_board, excluded_controls=FACE_BOARD_EXCLUDED_CONTROLS
+        )
 
     def set_pose(self):
         if not self.rig_instance.face_board:
@@ -337,12 +329,7 @@ class CharacterComponentHead(CharacterComponentBase):
 
         self.reset_poses()
 
-        # --- Face board controls (location-driven) ---
-        face_board_data: dict = data.get("face_board", {})
-        for bone_name, transform_data in face_board_data.items():
-            pose_bone = self.rig_instance.face_board.pose.bones.get(bone_name)
-            if pose_bone and bone_name not in FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS:
-                pose_bone.location = Vector(transform_data["location"])
+        utilities.set_face_board_controls(self.rig_instance.face_board, data.get("face_board", {}))
 
         # Apply body pose to the head bones directly when the head is not driven
         # by the body rig (no body rig, or the head-to-body constraint influence is
