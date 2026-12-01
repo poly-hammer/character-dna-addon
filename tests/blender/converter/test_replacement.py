@@ -151,6 +151,9 @@ def test_full_body_advanced_replacements_follow_pose_normalization(empty_charact
     assert props.pose_normalization == "LIMBS"
     assert bpy.ops.character_dna.convert_to_dna() == {"FINISHED"}
     assert (tmp_path / "head.dna").is_file() and (tmp_path / "body.dna").is_file()
+    instance = bpy.context.scene.character_dna.rig_instance_list["BodyReplacement"]
+    targets = list(instance.component("head").shape_targets())
+    assert len(targets) == len({channel for _mesh, channel, _name in targets}) == 782
     for name, expected in replacements.items():
         obj = bpy.data.objects[f"BodyReplacement_{name}"]
         np.testing.assert_allclose([v.co[:] for v in obj.data.vertices], expected, atol=5e-5, rtol=0)

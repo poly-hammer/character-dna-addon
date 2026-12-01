@@ -16,11 +16,10 @@ Automatically snapshots your `.dna` before and after changes are committed, givi
 
 ## Backup Events
 
-A backup is taken automatically around every point where your DNA could change, plus whenever you save your `.blend` file:
+The Backup Manager records changes to your DNA and lets you take a manual snapshot at any time.
 
 | Event | Fires |
 | ----- | ----- |
-| Blender File Saved | Every time you save the `.blend` file |
 | Pre Raw Editor Commit | Right before committing an edit from the [Raw Editor](./raw-editor.mdx) |
 | Post Raw Editor Commit | Right after committing an edit from the [Raw Editor](./raw-editor.mdx) |
 | Pre Raw Editor (Rest Pose) Commit | Right before committing a Rest Pose (bind pose) edit from the [Raw Editor](./raw-editor.mdx) |
@@ -72,5 +71,5 @@ Backup behavior is configured in the addon's preferences:
 | Setting | Purpose |
 | ------- | ------- |
 | Enable Auto DNA Backups | Master switch for the automatic backups listed above. Turning this off stops new automatic backups from being created — manual backups are unaffected. |
-| DNA Backup Folder | Where backups are stored. Defaults to a folder in your system's temp directory. You can point this at any absolute path, or use Blender's `//` relative-path syntax (e.g. `//backups`) to store backups in a folder next to the current saved `.blend` file. |
-| Maximum Backups to Keep | The retention policy — the number of **automatic** backups to keep per Rig Instance before the oldest are deleted. Manually created backups are never deleted automatically, regardless of this setting. |
+| DNA Backup Folder | Defaults to a folder in your system's temp directory. Choose an absolute path, or use `//backups` to keep backups beside a combined DNA file or a head and body DNA pair that share a folder. |
+| Maximum Backups to Keep | The number of **automatic** backups to keep per Rig Instance before the oldest are deleted. Manual backups are kept until you delete them. |

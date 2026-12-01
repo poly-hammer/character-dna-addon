@@ -490,20 +490,6 @@ def post_render(*_: Any) -> None:
     end_render()
 
 
-def post_save(*_: Any) -> None:
-    instance = get_active_rig_instance()
-    if not instance:
-        return
-
-    # Create a DNA backup (Pro editors only; no-op in the free edition).
-    try:
-        from ..editors.backup_manager.core import BackupType, create_backup
-    except ImportError:
-        return
-
-    create_backup(instance, BackupType.BLENDER_FILE_SAVE)
-
-
 def create_empty(empty_name: str) -> bpy.types.Object:
     empty_object = bpy.data.objects.get(empty_name)
     if not empty_object:
