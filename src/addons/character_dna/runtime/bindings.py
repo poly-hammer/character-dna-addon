@@ -18,7 +18,12 @@ def resolve_output_target(carrier: Any, target: Any) -> tuple[Any, str]:
     # either package can be imported first, without an eager addon bootstrap.
     from ..utilities.reference import resolve_output_target as resolve
 
-    return resolve(carrier, target)
+    owner, path = resolve(carrier, target)
+    if target.get("embedded") and owner is not None:
+        curve = _previous_mask_curve(Target(owner, path, target["index"], target["channel"]), carrier)
+        if curve is not None:
+            path = curve.data_path
+    return owner, path
 
 
 @dataclass(frozen=True)
@@ -98,6 +103,96 @@ def _set_targets(carrier: Any, targets: list) -> None:
     carrier.property_overridable_library_set('["targets"]', True)
 
 
+def _target_record(target: Target) -> dict:
+    return {
+        "owner": _persistent_owner(target.owner),
+        "embedded": bool(target.owner.is_embedded_data),
+        "path": target.path,
+        "index": target.index,
+        "channel": target.channel,
+    }
+
+
+def material_targets(component: Any, reader: Any, maps_offset: int, carrier: Any = None) -> list[Target]:
+    """Match writable mask sockets, leaving existing artist drivers and animation alone."""
+    material = getattr(component.instance, f"{component.kind}_material")
+    if not material or material.library or not material.is_editable or not material.node_tree:
+        return []
+    tree = material.node_tree
+    keyed = _animated_channels(tree)
+    drivers = tree.animation_data.drivers if tree.animation_data else None
+    targets = []
+    for index, socket in component.mask_inputs(reader):
+        path = socket.path_from_id("default_value")
+        channel = maps_offset + index
+        if (path, 0) in keyed:
+            continue
+        curve = drivers.find(path) if drivers is not None else None
+        if curve is None or (carrier is not None and _owns_channel(curve, carrier, channel)):
+            targets.append(Target(tree, path, -1, channel))
+    return targets
+
+
+def _owns_channel(curve: Any, carrier: Any, channel: int) -> bool:
+    return owned_curve(curve, carrier) and curve.driver.variables["output"].targets[0].data_path == (
+        f'["outputs"][{channel}]'
+    )
+
+
+def _previous_mask_curve(target: Target, carrier: Any) -> Any:
+    """Blender remaps FCurve paths on a node rename, but not the saved RNA strings."""
+    if not target.owner or not target.owner.animation_data:
+        return None
+    drivers = target.owner.animation_data.drivers
+    curve = drivers.find(target.path)
+    if curve is not None and _owns_channel(curve, carrier, target.channel):
+        return curve
+    # A rename changes only the node prefix. Also require an exact carrier and
+    # output channel match, and leave ambiguous or artist-edited curves alone.
+    _, separator, socket_path = target.path.rpartition("].inputs[")
+    if not separator:
+        return None
+    candidates = [
+        curve
+        for curve in drivers
+        if curve.data_path.endswith(separator + socket_path) and _owns_channel(curve, carrier, target.channel)
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def sync_material_targets(carrier: Any, desired: list[Target], *, muted: bool) -> None:
+    """Reconcile only material entries in a component carrier's persisted binding plan."""
+    # The material owns the embedded shader tree. Bone and shape targets use
+    # standalone IDs and must retain both their curves and their saved records.
+    previous = []
+    for item in carrier.get("targets", []):
+        if item.get("embedded"):
+            material = item.get("owner")
+            tree = material.node_tree if material else None
+            previous.append(Target(tree, item["path"], item["index"], item["channel"]))
+    desired_set = set(desired)
+    missing = [
+        target
+        for target in desired
+        if not target.owner.animation_data or target.owner.animation_data.drivers.find(target.path) is None
+    ]
+    if not missing and len(previous) == len(desired) and set(previous) == desired_set:
+        return
+
+    # Publish the new records once. If a socket rejects its driver, roll back
+    # before removing drivers from the previously assigned material.
+    records = [dict(item) for item in carrier.get("targets", [])]
+    retained = [item for item in records if not item.get("embedded")]
+    missing_set = set(missing)
+    retained.extend(_target_record(target) for target in desired if target not in missing_set)
+    for _tree, curve in _install_targets_iter(carrier, missing, previous=records, retain=retained):
+        curve.mute = muted
+    for target in set(previous) - desired_set:
+        curve = _previous_mask_curve(target, carrier)
+        if curve and Target(target.owner, curve.data_path, target.index, target.channel) not in desired_set:
+            target.owner.animation_data.drivers.remove(curve)
+
+
 class _DriverValidation:
     """Reuse RNA array validation without skipping per-target ownership checks."""
 
@@ -137,19 +232,14 @@ class _DriverValidation:
 
 def install_targets_iter(carrier: Any, targets: list[Target], *, append: bool = False) -> Iterator:
     """Install targets in resumable steps, retaining existing drivers when appending."""
+    previous = [dict(item) for item in carrier.get("targets", [])] if append else []
+    yield from _install_targets_iter(carrier, targets, previous=previous, retain=previous)
+
+
+def _install_targets_iter(carrier: Any, targets: list[Target], *, previous: list, retain: list) -> Iterator:
     validate_targets(targets)
     installed = []
-    previous = [dict(item) for item in carrier.get("targets", [])] if append else []
-    records = previous + [
-        {
-            "owner": _persistent_owner(target.owner),
-            "embedded": bool(target.owner.is_embedded_data),
-            "path": target.path,
-            "index": target.index,
-            "channel": target.channel,
-        }
-        for target in targets
-    ]
+    records = retain + [_target_record(target) for target in targets]
     _set_targets(carrier, records)
     template_owner = template = None
     validation = _DriverValidation()

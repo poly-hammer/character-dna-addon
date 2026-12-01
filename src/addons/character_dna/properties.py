@@ -190,12 +190,12 @@ class CharacterOutputProperties(bpy.types.PropertyGroup):
     )  # pyright: ignore[reportInvalidTypeForm]
     head_topology_type: bpy.props.StringProperty(
         name="Head Topology Type",
-        description="Topology family stored in head DNA metadata, for example, MetaHuman, 3D Scan Store, etc.",
+        description="Topology type stored in the head DNA metadata",
         default="",
     )  # pyright: ignore[reportInvalidTypeForm]
     body_topology_type: bpy.props.StringProperty(
         name="Body Topology Type",
-        description="Topology family stored in body DNA metadata, for example, MetaHuman, 3D Scan Store, etc.",
+        description="Topology type stored in the body DNA metadata",
         default="",
     )  # pyright: ignore[reportInvalidTypeForm]
     format: bpy.props.EnumProperty(

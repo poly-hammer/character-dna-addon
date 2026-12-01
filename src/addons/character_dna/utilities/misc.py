@@ -825,18 +825,26 @@ def report_error_panel(title: str, message: str, fix: Callable | None = None, wi
     )
 
 
-def import_head_texture_logic_node() -> bpy.types.NodeTree | None:
-    sep = "\\"
-    if sys.platform != "win32":
-        sep = "/"
-
-    node_group = bpy.data.node_groups.get(HEAD_TEXTURE_LOGIC_NODE_LABEL)
-    if not node_group:
-        directory_path = f"{MATERIALS_FILE_PATH}{sep}NodeTree{sep}"
-        file_path = f"{MATERIALS_FILE_PATH}{sep}NodeTree{sep}{HEAD_TEXTURE_LOGIC_NODE_LABEL}"
-        bpy.ops.wm.append(filepath=file_path, filename=HEAD_TEXTURE_LOGIC_NODE_LABEL, directory=directory_path)
-        return bpy.data.node_groups.get(HEAD_TEXTURE_LOGIC_NODE_LABEL)
-    return node_group
+def import_head_texture_logic_node(topology_type: str | None = None) -> bpy.types.NodeTree | None:
+    """Append and reuse a separate shader hierarchy for each declared mask layout."""
+    name = HEAD_TEXTURE_LOGIC_NODE_LABEL
+    if topology_type:
+        name = f"{name} ({topology_type})"
+        # Blender 4.5 limits datablock names to 63 UTF-8 bytes. Keep long types
+        # distinct and addressable when they share the same display-name prefix.
+        if len(name.encode("utf-8")) > 63:
+            digest = hashlib.sha256(topology_type.encode("utf-8")).hexdigest()[:32]
+            name = f"{HEAD_TEXTURE_LOGIC_NODE_LABEL} [{digest}]"
+    existing = bpy.data.node_groups.get(name)
+    if existing:
+        return existing
+    with bpy.data.libraries.load(str(MATERIALS_FILE_PATH), link=False) as (source, target):
+        if HEAD_TEXTURE_LOGIC_NODE_LABEL not in source.node_groups:
+            return None
+        target.node_groups = [HEAD_TEXTURE_LOGIC_NODE_LABEL]
+    group = target.node_groups[0]
+    group.name = name
+    return group
 
 
 def dependencies_are_valid() -> bool:

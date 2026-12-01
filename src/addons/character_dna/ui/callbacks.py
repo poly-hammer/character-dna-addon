@@ -851,14 +851,9 @@ def poll_body_rig_bone_selection(_: bpy.types.Operator, context: "Context") -> b
     return context.mode == "POSE" and bool(context.selected_pose_bones) and instance.body_rig == context.active_object
 
 
-def poll_head_materials(self: "RigInstance", material: bpy.types.Material) -> bool:  # noqa: ARG001
-    node = get_head_texture_logic_node(material)
-    return bool(node)
-
-
-def poll_body_materials(self: "RigInstance", material: bpy.types.Material) -> bool:  # noqa: ARG001
-    node = get_body_texture_logic_node(material)
-    return bool(node)
+def poll_texture_material(_instance: "RigInstance", material: bpy.types.Material) -> bool:
+    """A material can be assigned before its RigLogic texture node is added."""
+    return material.node_tree is not None
 
 
 def poll_face_boards(self: "RigInstance", scene_object: bpy.types.Object) -> bool:  # noqa: ARG001
@@ -1076,6 +1071,20 @@ def update_body_output_items(self: "RigInstance | None", context: "Context"):  #
 
 def update_head_output_items(self: "RigInstance | None", context: "Context"):  # noqa: ARG001
     _update_output_items(context, "head")
+
+
+def update_head_material(instance: "RigInstance", context: "Context") -> None:
+    from ..runtime.controller import sync_material_drivers
+
+    update_head_output_items(instance, context)
+    sync_material_drivers(instance, "head")
+
+
+def update_body_material(instance: "RigInstance", context: "Context") -> None:
+    from ..runtime.controller import sync_material_drivers
+
+    update_body_output_items(instance, context)
+    sync_material_drivers(instance, "body")
 
 
 def _update_output_items(context: "Context", component: str) -> None:  # noqa: PLR0912

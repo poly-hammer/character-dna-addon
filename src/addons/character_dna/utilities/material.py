@@ -4,6 +4,7 @@ import shutil
 
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING, NamedTuple
 
 # third party imports
 import bpy
@@ -12,6 +13,10 @@ from ..constants import MASKS_TEXTURE, MASKS_TEXTURE_FILE_PATH, UV_MAP_NAME, Com
 
 # local imports
 from .misc import editors_available, exclude_rig_instance_evaluation, remove_instance_prefix, replace_instance_prefix
+
+
+if TYPE_CHECKING:
+    from ..typing import BinaryStreamReader, RigInstance
 
 
 logger = logging.getLogger(__name__)
@@ -95,70 +100,52 @@ def create_new_material(
     return material
 
 
-def setup_texture_logic_node_groups(component_type: ComponentType):  # noqa: PLR0912
-    """Load the placeholder mask/topology textures, assign them to every texture logic
-    node group's image nodes, correct the UV map on the group's UVMAP and NORMAL_MAP
-    nodes, and purge any duplicate placeholder images.
-    """
-    shared_constants = get_topology_texture_constants()
+class HeadMaskAtlas(NamedTuple):
+    path: Path
+    topology_type: str | None = None
 
-    # point the placeholder mask/topology images at the addon resources
-    if component_type == "head":
-        masks_image = bpy.data.images.get(MASKS_TEXTURE)
-        if masks_image:
-            masks_image.filepath = str(MASKS_TEXTURE_FILE_PATH)
-        if shared_constants:
-            head_topology_image = bpy.data.images.get(shared_constants.HEAD_TOPOLOGY_TEXTURE)
-            if head_topology_image:
-                head_topology_image.filepath = str(shared_constants.HEAD_TOPOLOGY_TEXTURE_FILE_PATH)
-    elif component_type == "body":
-        if shared_constants:
-            body_topology_image = bpy.data.images.get(shared_constants.BODY_TOPOLOGY_TEXTURE)
-            if body_topology_image:
-                body_topology_image.filepath = str(shared_constants.BODY_TOPOLOGY_TEXTURE_FILE_PATH)
 
-    # the canonical placeholder image names for this component type
-    if component_type == "head":
-        image_names = [MASKS_TEXTURE]
-        if shared_constants:
-            image_names.append(shared_constants.HEAD_TOPOLOGY_TEXTURE)
-    else:
-        image_names = [shared_constants.BODY_TOPOLOGY_TEXTURE] if shared_constants else []
+def head_mask_atlas(instance: "RigInstance | None", reader: "BinaryStreamReader | None" = None) -> HeadMaskAtlas:
+    """Use the bundled atlas unless the optional editors supply one for this head."""
+    if instance and editors_available():
+        from ..editors.shared import template_materials
 
-    # remove any duplicate mask/topology placeholder images (e.g. combined_masks.tga.001)
-    for image in list(bpy.data.images):
-        if image.name in image_names:
+        atlas = template_materials.head_mask_atlas(instance, reader)
+        if atlas is not None:
+            return atlas
+    return HeadMaskAtlas(MASKS_TEXTURE_FILE_PATH)
+
+
+def setup_texture_logic_node_groups(
+    component_type: ComponentType, tree: bpy.types.NodeTree, masks_path: Path = MASKS_TEXTURE_FILE_PATH
+) -> None:
+    """Bind resources only in this shader and its nested node groups."""
+    paths = {MASKS_TEXTURE: masks_path} if component_type == "head" else {}
+    topology = get_topology_texture_constants()
+    if topology:
+        if component_type == "head":
+            paths[topology.HEAD_TOPOLOGY_TEXTURE] = topology.HEAD_TOPOLOGY_TEXTURE_FILE_PATH
+        else:
+            paths[topology.BODY_TOPOLOGY_TEXTURE] = topology.BODY_TOPOLOGY_TEXTURE_FILE_PATH
+
+    visited = set()
+    pending = [tree]
+    while pending:
+        group = pending.pop()
+        if group in visited:
             continue
-        if any(i in image.name for i in image_names if i != image.name):
-            bpy.data.images.remove(image)
-
-    # assign the placeholder textures and correct the UV maps on every texture logic node group
-    for node_group in bpy.data.node_groups:
-        for node in node_group.nodes:
-            if node.type == "TEX_IMAGE":
-                if component_type == "head":
-                    if node.label == MASKS_TEXTURE and MASKS_TEXTURE in bpy.data.images:
-                        node.image = bpy.data.images[MASKS_TEXTURE]  # type: ignore[attr-defined]
-                    if (
-                        shared_constants
-                        and node.label == shared_constants.HEAD_TOPOLOGY_TEXTURE
-                        and shared_constants.HEAD_TOPOLOGY_TEXTURE in bpy.data.images
-                    ):
-                        node.image = bpy.data.images[shared_constants.HEAD_TOPOLOGY_TEXTURE]  # type: ignore[attr-defined]
-                elif component_type == "body":
-                    if (
-                        shared_constants
-                        and node.label == shared_constants.BODY_TOPOLOGY_TEXTURE
-                        and shared_constants.BODY_TOPOLOGY_TEXTURE in bpy.data.images
-                    ):
-                        node.image = bpy.data.images[shared_constants.BODY_TOPOLOGY_TEXTURE]  # type: ignore[attr-defined]
-
-        # correct the UV map on the mask and texture logic node groups
-        if node_group.name.startswith("Mask"):
-            for node in node_group.nodes:
-                if node.type == "UVMAP":
-                    node.uv_map = UV_MAP_NAME  # type: ignore[attr-defined]
-        if node_group.name.lower().rsplit(".", 1)[0].endswith("_texture_logic"):
-            for node in node_group.nodes:
-                if node.type == "NORMAL_MAP":
-                    node.uv_map = UV_MAP_NAME  # type: ignore[attr-defined]
+        visited.add(group)
+        for node in group.nodes:
+            if isinstance(node, bpy.types.ShaderNodeGroup) and node.node_tree:
+                pending.append(node.node_tree)
+            elif isinstance(node, (bpy.types.ShaderNodeUVMap, bpy.types.ShaderNodeNormalMap)):
+                node.uv_map = UV_MAP_NAME
+            elif isinstance(node, bpy.types.ShaderNodeTexImage) and node.label in paths:
+                path = paths[node.label]
+                old = node.image
+                # Different atlases can share a filename. Reuse images by full path.
+                node.image = bpy.data.images.load(str(path), check_existing=True)
+                if old and old != node.image and old.users == 0:
+                    bpy.data.images.remove(old)
+                if not bpy.data.images.get(path.name):
+                    node.image.name = path.name

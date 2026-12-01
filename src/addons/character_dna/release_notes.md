@@ -1,4 +1,8 @@
 
+## Minor Changes
+
+* Added support for alternative animated mask atlas textures in Texture Logic Node
+
 ## Patch Changes
 
 * Fixed face poses moving the eye-aim target and resetting per-eye offsets and convergence. [#97](https://github.com/orgs/poly-hammer/discussions/97#discussioncomment-19812814)

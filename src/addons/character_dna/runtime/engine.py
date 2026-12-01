@@ -21,10 +21,12 @@ from .bindings import (
     Target,
     add_variable,
     install_targets,
+    material_targets,
     mute_targets,
     owned_curve,
     remove_targets,
     resolve_output_target,
+    sync_material_targets,
     validate_targets,
 )
 
@@ -353,6 +355,39 @@ def sync_settings(instance: Any, _context: Any = None) -> None:
             mute_targets(carrier, not (instance.auto_evaluate and getattr(instance, f"auto_evaluate_{component}")))
 
 
+def sync_material_drivers(instance: Any, carrier: Any) -> None:
+    """Update a bound component without rebuilding its native evaluator or other outputs."""
+    from ..dna_io import get_dna_reader, release_dna_handle
+
+    kind = carrier["component"]
+    component = instance.component(kind)
+    material = getattr(instance, f"{kind}_material")
+    targets = []
+    if material and material.node_tree and material.is_editable and not material.library:
+        reader = component.dna_reader
+        temporary_reader = None
+        try:
+            if reader is None:
+                # Loading a .blend restores portable drivers before authoring caches.
+                path = Path(bpy.path.abspath(component.dna_file_path))
+                temporary_reader = get_dna_reader(path, data_layer="Definition")
+                reader = temporary_reader
+            if reader is None:
+                raise ValueError(f"Could not read animated maps from {component.dna_file_path}")
+            maps_offset = 9 * carrier["joint_count"] + reader.getBlendShapeChannelCount()
+            if maps_offset + reader.getAnimatedMapCount() != len(carrier["outputs"]):
+                raise ValueError(f"The {kind} DNA output counts have changed. Rebuild native evaluation.")
+            targets = material_targets(component, reader, maps_offset, carrier)
+        finally:
+            release_dna_handle(temporary_reader)
+    muted = not (instance.auto_evaluate and getattr(instance, f"auto_evaluate_{kind}"))
+    sync_material_targets(carrier, targets, muted=muted)
+    if carrier.as_pointer() not in _records:
+        # A deleted driver can prevent hydration on load. Retry this component
+        # once the material edit has repaired its persisted targets.
+        hydrate([carrier])
+
+
 def missing_components(instance: Any) -> list[str]:
     """Find enabled components that do not yet have persisted output bindings."""
     found = {carrier["component"] for carrier in carriers(instance)}
@@ -539,13 +574,13 @@ def restore() -> None:
     hydrate()
 
 
-def hydrate() -> None:
+def hydrate(candidates: list | None = None) -> None:
     """Adopt newly loaded compatible carriers without retiring existing sessions."""
     register_driver_namespace()
     if not capability()[0]:
         return
     _live_records()
-    for carrier in carriers():
+    for carrier in carriers() if candidates is None else candidates:
         try:
             if carrier.as_pointer() in _records:
                 _refresh_driver(carrier, initialized=False)
@@ -606,6 +641,7 @@ def install(instance: Any) -> None:  # noqa: PLR0912, PLR0915
     instance["native_runtime_id"] = identity
     prepared = []
     all_targets = []
+    claimed_sockets = set()
     for component in ("body", "head"):
         rig = getattr(instance, f"{component}_rig")
         if not rig or not getattr(instance, f"auto_evaluate_{component}"):
@@ -643,14 +679,13 @@ def install(instance: Any) -> None:  # noqa: PLR0912, PLR0915
                 targets.append(Target(block.id_data, block.path_from_id("value"), -1, shapes_offset + int(channel)))
                 initial[shapes_offset + int(channel)] = block.value
         maps_offset = shapes_offset + info["output_counts"][1]
-        node = instance.component(component).texture_masks_node
-        for name, channel in {
-            name: channel for channel, name in instance.component(component).animated_map_plan
-        }.items():
-            socket = node.inputs.get(name) if node else None
-            if socket:
-                targets.append(Target(socket.id_data, socket.path_from_id("default_value"), -1, maps_offset + channel))
-                initial[maps_offset + channel] = socket.default_value
+        rig_component = instance.component(component)
+        for target in material_targets(rig_component, rig_component.dna_reader, maps_offset):
+            key = (target.owner, target.path)
+            if key not in claimed_sockets:
+                claimed_sockets.add(key)
+                targets.append(target)
+                initial[target.channel] = target.owner.path_resolve(target.path)
         all_targets.extend(targets)
         prepared.append((component, rig, prepared_model, plans, targets, initial))
     validate_targets(all_targets)

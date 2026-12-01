@@ -12,7 +12,7 @@ from character_dna.dna_io import get_dna_reader, merged_graph, mesh_data, releas
 from character_dna.dna_io.vertex_indices import scene_to_dna
 from character_dna.editors.converter import assembly, correspondence, templates
 from character_dna.editors.converter.lifecycle import publish_files
-from character_dna.editors.shared import bone_mapping, topology_profiles
+from character_dna.editors.shared import bone_mapping, template_materials, topology_profiles
 
 
 @pytest.fixture
@@ -114,6 +114,7 @@ def scan_readers():
 @pytest.mark.parametrize("kind", ["head", "body"])
 def test_transferred_anchors_preserve_neutral_and_translate(scan_readers, kind):
     reader = scan_readers[kind]
+    assert mesh_data.type_name(reader, kind) == "3D Scan Store Full Body"
     profile = topology_profiles.resolve(reader, kind)
     assert profile == "3d_scan_store/full_body"
     vertices = {}
@@ -145,6 +146,45 @@ def test_transferred_anchors_preserve_neutral_and_translate(scan_readers, kind):
         np.testing.assert_allclose(
             np.asarray(after.translation) - before.translation, [1, 2, 3] if fitted else [0, 0, 0], atol=2e-5
         )
+
+
+@pytest.mark.parametrize(
+    ("folder", "declared"), [("head", "3D Scan Store Head"), ("full_body", "3D Scan Store Full Body")]
+)
+def test_scan_store_head_layouts_and_legacy_tags(folder, declared, monkeypatch):
+    reader = get_dna_reader(
+        topology_profiles.ROOT.parent / "dna/3d_scan_store" / folder / "head.dna",
+        data_layer="GeometryWithoutBlendShapes",
+    )
+    try:
+        assert mesh_data.type_name(reader, "head") == declared
+        atlas = template_materials.atlas_for_reader(reader)
+        assert atlas and atlas.topology_type == declared
+        assert atlas.path == topology_profiles.ROOT.parent / "dna/3d_scan_store" / folder / "combined_masks.png"
+        profile = topology_profiles.resolve(reader, "head")
+        assert profile == "3d_scan_store/full_body"
+        assert topology_profiles.resolve(reader, "head", profile) == profile
+
+        monkeypatch.setattr(mesh_data, "type_name", lambda *_: "3D Scan Store")
+        assert template_materials.atlas_for_reader(reader) == atlas
+        assert topology_profiles.resolve(reader, "head", profile) == profile
+    finally:
+        release_dna_handle(reader)
+
+
+def test_discovers_new_head_atlas_from_its_template_files(tmp_path, monkeypatch):
+    folder = tmp_path / "another_family" / "head"
+    folder.mkdir(parents=True)
+    atlas_path = folder / "wrinkle_masks.png"
+    atlas_path.touch()
+    (folder / "materials.json").write_text(
+        json.dumps({"topology_type": "Another Head Layout", "head_masks": atlas_path.name}), encoding="utf-8"
+    )
+    monkeypatch.setattr(template_materials, "BASE_DNA_FOLDER", tmp_path)
+    reader = mesh_data.ValuesReader({mesh_data.type_key("head"): "Another Head Layout"})
+    atlas = template_materials.atlas_for_reader(reader)
+    assert atlas and atlas.path == atlas_path and atlas.topology_type == "Another Head Layout"
+    assert template_materials.atlas_for_reader(mesh_data.ValuesReader({})) is None
 
 
 def test_assembly_uses_compact_domains_and_shared_seam(meshes, scan_readers):

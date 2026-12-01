@@ -197,6 +197,27 @@ def auto_evaluation_changed(instance: Any, _context: Any) -> None:
         request_sync()
 
 
+def sync_material_drivers(instance: Any, component: str) -> None:
+    """Respond to a component slot edit or a new node in its assigned material."""
+    if _undoing or _transitioning:
+        return
+    if is_suspended(instance):
+        retention.defer_material_sync(instance, component)
+        return
+    carrier = next((item for item in engine.carriers(instance) if item["component"] == component), None)
+    if carrier is not None:
+        if not carrier.library and not carrier.override_library and not engine.requires_migration(carrier):
+            engine.sync_material_drivers(instance, carrier)
+    elif (
+        instance.component(component).initialized
+        and instance.auto_evaluate
+        and getattr(instance, f"auto_evaluate_{component}")
+        and getattr(instance, f"{component}_rig")
+        and instance.get("reference_mode") not in {"LINK", "EDITABLE_LINK"}
+    ):
+        request_sync()
+
+
 def after_load() -> None:
     """Rebuild saved bindings once after the scene's data has been loaded."""
     ui_refresh.clear()

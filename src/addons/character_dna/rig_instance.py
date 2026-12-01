@@ -187,9 +187,9 @@ class RigInstance(bpy.types.PropertyGroup):
     head_material: bpy.props.PointerProperty(
         type=bpy.types.Material,
         name="Head Material",
-        description="The head material that has a node with wrinkle map sliders that rig logic will evaluate",
-        poll=callbacks.poll_head_materials,
-        update=callbacks.update_head_output_items,  # type: ignore[call-arg]
+        description="Material whose matching mask inputs are driven by the head DNA animated maps",
+        poll=callbacks.poll_texture_material,
+        update=callbacks.update_head_material,  # type: ignore[call-arg]
     )  # pyright: ignore[reportInvalidTypeForm]
     body_dna_file_path: bpy.props.StringProperty(
         name="Body DNA File",
@@ -214,9 +214,9 @@ class RigInstance(bpy.types.PropertyGroup):
     body_material: bpy.props.PointerProperty(
         type=bpy.types.Material,
         name="Body Material",
-        description="The body material",
-        poll=callbacks.poll_body_materials,
-        update=callbacks.update_body_output_items,  # type: ignore[call-arg]
+        description="Material whose matching mask inputs are driven by the body DNA animated maps",
+        poll=callbacks.poll_texture_material,
+        update=callbacks.update_body_material,  # type: ignore[call-arg]
     )  # pyright: ignore[reportInvalidTypeForm]
 
     # ----- Internal Properties -----

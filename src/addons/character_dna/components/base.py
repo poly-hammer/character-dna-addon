@@ -3,7 +3,6 @@ import json
 import logging
 import math
 import re
-import sys
 
 from abc import ABCMeta, abstractmethod
 from datetime import UTC, datetime
@@ -45,12 +44,15 @@ logger = logging.getLogger(__name__)
 
 
 def _load_materials(names: set[str]) -> dict[str, bpy.types.Material]:
-    missing = [name for name in names if bpy.data.materials.get(name) is None]
-    if not missing:
+    # The primary shaders carry layout-specific group trees. Always append an
+    # independent copy even if an unrelated material already uses the library name.
+    needed = [n for n in names if n in (HEAD_MATERIAL_NAME, BODY_MATERIAL_NAME) or not bpy.data.materials.get(n)]
+    if not needed:
         return {}
     with bpy.data.libraries.load(str(MATERIALS_FILE_PATH), link=False) as (source, target):
-        target.materials = [name for name in missing if name in source.materials]
-    return {material.name: material for material in target.materials if material is not None}
+        requested = sorted(name for name in needed if name in source.materials)
+        target.materials = requested.copy()
+    return {name: material for name, material in zip(requested, target.materials, strict=True) if material is not None}
 
 
 class CharacterComponentBase(metaclass=ABCMeta):
@@ -453,11 +455,6 @@ class CharacterComponentBase(metaclass=ABCMeta):
                     except Exception as error:
                         logger.error(f"Failed to set colorspace for {node.image.name}: {error}")  # type: ignore[attr-defined]
 
-        # load the placeholder mask/topology textures and fix up the texture logic node groups
-        primary = HEAD_MATERIAL_NAME if self.component_type == "head" else BODY_MATERIAL_NAME
-        if any(material.name == f"{self.name}_{primary}" for material in materials):
-            utilities.setup_texture_logic_node_groups(self.component_type)  # pyright: ignore[reportArgumentType]
-
     def _purge_existing_materials(self, shader_names: set[str] | None = None):
         shader_mapping = HEAD_MESH_SHADER_MAPPING if self.component_type == "head" else BODY_MESH_SHADER_MAPPING
         shader_names = set(shader_mapping.values()) if shader_names is None else shader_names
@@ -469,18 +466,18 @@ class CharacterComponentBase(metaclass=ABCMeta):
         shared_constants = utilities.get_topology_texture_constants()
         if self.component_type == "head" and HEAD_MATERIAL_NAME in shader_names:
             masks_image = bpy.data.images.get(MASKS_TEXTURE)
-            if masks_image:
+            if masks_image and masks_image.users == 0:
                 bpy.data.images.remove(masks_image)
 
             if shared_constants:
                 head_topology_image = bpy.data.images.get(shared_constants.HEAD_TOPOLOGY_TEXTURE)
-                if head_topology_image:
+                if head_topology_image and head_topology_image.users == 0:
                     bpy.data.images.remove(head_topology_image)
 
         elif self.component_type == "body" and BODY_MATERIAL_NAME in shader_names:
             if shared_constants:
                 body_topology_image = bpy.data.images.get(shared_constants.BODY_TOPOLOGY_TEXTURE)
-                if body_topology_image:
+                if body_topology_image and body_topology_image.users == 0:
                     bpy.data.images.remove(body_topology_image)
 
     def _delete_rig_instance(self):
@@ -504,13 +501,8 @@ class CharacterComponentBase(metaclass=ABCMeta):
 
         from ..ui import callbacks
 
-        sep = "\\"
-        if sys.platform != "win32":
-            sep = "/"
-
         logger.info(f"Importing materials for {self.name}")
         materials = []
-        directory_path = f"{MATERIALS_FILE_PATH}{sep}Material{sep}"
 
         # Set the active collection to the scene collection. This ensures that the materials are appended
         # to the scene collection.
@@ -525,16 +517,18 @@ class CharacterComponentBase(metaclass=ABCMeta):
             if targets[key] or not any(mesh.startswith(key) for mesh in excluded)
         }
         # Transferred meshes never receive an imported placeholder or maps-folder textures.
-        self._purge_existing_materials(set(shader_mapping.values()))
-        imported = _load_materials(set(shader_mapping.values())) if getattr(self, "_bulk_scene", False) else {}
+        shader_names = set(shader_mapping.values())
+        self._purge_existing_materials(shader_names)
+        if getattr(self, "_bulk_scene", False):
+            imported = _load_materials(shader_names)
+        else:
+            # Regular imports remap and rename each material's own image copies.
+            imported = {}
+            for shader in sorted(shader_names):
+                imported.update(_load_materials({shader}))
         for key, material_name in shader_mapping.items():
             material = bpy.data.materials.get(material_name)
-            if not material:
-                # import the materials
-                file_path = f"{MATERIALS_FILE_PATH}{sep}Material{sep}{material_name}"
-                if not getattr(self, "_bulk_scene", False):
-                    bpy.ops.wm.append(filepath=file_path, filename=material_name, directory=directory_path)
-
+            if material_name in imported or not material:
                 # get the imported material
                 material = imported.get(material_name) or bpy.data.materials.get(material_name)
                 if not material:
@@ -547,27 +541,31 @@ class CharacterComponentBase(metaclass=ABCMeta):
                         )
 
                 # set the material on the head texture logic instance
-                if material.name == HEAD_MATERIAL_NAME:
-                    self.rig_instance.head_material = material
+                if material_name == HEAD_MATERIAL_NAME:
                     node = callbacks.get_head_texture_logic_node(material)
                     if node:
                         node.name = f"{self.name}_{HEAD_TEXTURE_LOGIC_NODE_NAME}"
                         node.label = f"{self.name}_{HEAD_TEXTURE_LOGIC_NODE_NAME}"
                         if node.node_tree:
                             node.node_tree.name = f"{self.name}_{HEAD_TEXTURE_LOGIC_NODE_NAME}"
+                            atlas = utilities.head_mask_atlas(self.rig_instance, self.dna_reader)
+                            utilities.setup_texture_logic_node_groups("head", node.node_tree, atlas.path)
 
                 # set the material on the body texture logic instance
-                if material.name == BODY_MATERIAL_NAME:
-                    self.rig_instance.body_material = material
+                if material_name == BODY_MATERIAL_NAME:
                     node = callbacks.get_body_texture_logic_node(material)
                     if node:
                         node.name = f"{self.name}_{BODY_TEXTURE_LOGIC_NODE_NAME}"
                         node.label = f"{self.name}_{BODY_TEXTURE_LOGIC_NODE_NAME}"
                         if node.node_tree:
                             node.node_tree.name = f"{self.name}_{BODY_TEXTURE_LOGIC_NODE_NAME}"
+                            utilities.setup_texture_logic_node_groups("body", node.node_tree)
 
                 # rename to match metahuman
                 material.name = f"{self.name}_{material_name}"
+                # Material assignment binds drivers using the final node/socket RNA paths.
+                if material_name in (HEAD_MATERIAL_NAME, BODY_MATERIAL_NAME):
+                    setattr(self.rig_instance, f"{self.component_type}_material", material)
 
                 # set the uv maps on the material nodes
                 if material.node_tree:
