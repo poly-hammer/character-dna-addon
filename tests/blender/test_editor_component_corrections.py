@@ -73,6 +73,33 @@ def test_head_default_pose_resets_drivers_and_preview(character):
             editor.revert(bpy.context)
 
 
+@pytest.mark.parametrize("finish", ["commit", "revert"])
+def test_rbf_editor_restores_selected_pose_and_driver_rotation(character, finish):
+    from character_dna.editors.rbf_editor.editor import RBFEditor
+
+    properties = character.rbf_editor
+    bpy.context.scene.frame_set(7, subframe=0.25)
+    solver = properties.rbf_solver_list[0]
+    turned = solver.poses.find("turnUp_55")
+    assert turned >= 0
+    solver.poses_active_index = turned
+    bpy.context.view_layer.update()
+    driver = character.edit_target.driver_rig.pose.bones[solver.poses[turned].drivers[0].name]
+    before = np.array(driver.matrix_basis)
+    weights = list(character.head_instance.getRBFControlValues())
+    editor = RBFEditor.for_instance(character)
+    editor.enter(bpy.context)
+    bpy.context.scene.frame_set(10)
+    solver.poses_active_index = solver.poses.find("default")
+    assert not np.allclose(driver.matrix_basis, before, atol=2e-5)
+    getattr(editor, finish)(bpy.context)
+    assert bpy.context.scene.frame_current_final == pytest.approx(7.25)
+    solver = properties.rbf_solver_list[properties.rbf_solver_list_active_index]
+    assert solver.poses[solver.poses_active_index].name == "turnUp_55"
+    np.testing.assert_allclose(driver.matrix_basis, before, atol=2e-5)
+    np.testing.assert_allclose(character.head_instance.getRBFControlValues(), weights, atol=2e-5)
+
+
 def test_solver_list_refresh_preserves_live_pose(character):
     instance = character
     solver = instance.rbf_editor.rbf_solver_list[0]
