@@ -250,9 +250,9 @@ def test_shape_import_availability_matches_selected_dna(character):
             for mesh in instance.edit_target.mesh_index_lookup
         )
         expected = (
-            f"{targets} DNA shape targets available to import."
+            f"{targets} DNA shape targets to import."
             if targets
-            else f"No DNA shape targets are assigned to the available {kind} meshes."
+            else f"No DNA shape targets are assigned to {kind} meshes."
         )
         assert expected in layout.labels
         assert (f"{ToolInfo.NAME}.import_shape_keys" in layout.operators) == bool(count)
