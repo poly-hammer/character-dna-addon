@@ -1,5 +1,10 @@
+## Major Changes
+
+* Deprecated Blender 4.5 support
 
 ## Minor Changes
+
+* Head Texture Logic now has a **Normal Format** menu between the color and normal inputs. It defaults to DirectX and also supports OpenGL.
 
 * Added support for alternative animated mask atlas textures in Texture Logic Node
 
@@ -9,5 +14,4 @@
 
 ## Tests Passing On
 
-* Blender `4.5`, `5.2`, `5.3` (installed from blender.org)
 * Unreal `5.6`, `5.7`, `5.8`, `5.9`

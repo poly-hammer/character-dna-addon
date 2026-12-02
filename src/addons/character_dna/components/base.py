@@ -438,7 +438,9 @@ class CharacterComponentBase(metaclass=ABCMeta):
 
                     # Set the color space for color and normal textures, taking into account alternate
                     # color management workflows like ACES
-                    stem = new_image_path.stem.lower()
+                    # The placeholder identifies the map's role even when the resolved
+                    # filename uses a Creator alias such as FaceNormal_WM1.
+                    stem = Path(image_file).stem.lower()
                     try:
                         if stem.endswith(("color_map", "color")) or "color_animated_" in stem:
                             try:

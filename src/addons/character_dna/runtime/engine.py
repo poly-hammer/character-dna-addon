@@ -72,8 +72,8 @@ MIGRATION_WARNING = "Legacy data detected. Run Migrate Legacy Data, then save th
 def capability() -> tuple[bool, str]:
     """Check availability without importing private Blender APIs or development paths."""
     global _module
-    if bpy.app.version < (4, 5, 0) or sys.version_info[:2] not in {(3, 11), (3, 13)}:
-        return False, "RigLogic requires Blender 4.5 or newer with supported Python bindings"
+    if bpy.app.version[:2] not in {(5, 2), (5, 3)} or sys.version_info[:2] != (3, 13):
+        return False, "RigLogic requires Blender 5.2 LTS or 5.3 with Python 3.13 bindings"
     try:
         if _module is None:
             from ..bindings import load_native_runtime

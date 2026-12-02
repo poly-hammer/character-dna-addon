@@ -63,13 +63,13 @@ gh workflow run test-suite-refactor-benchmark.yaml -f 'lane=ubuntu-latest / 5.2'
 ```
 
 A selected lane is not complete-matrix qualification. When explicitly needed,
-collect three pairs on each of the five supported lanes at the same candidate
+collect three pairs on each of the six supported lanes at the same candidate
 revision, preserving the `test-refactor-<os>-<blender>-<repeat>` artifact folders:
 
 ```powershell
 python tests/benchmarks/combine_benchmarks.py reports/benchmark-artifacts
 ```
 
-The combiner requires all fifteen artifacts, matching versions/source fingerprints
+The combiner requires all eighteen artifacts, matching versions/source fingerprints
 within each lane, cold caches and passing case, coverage and runtime comparisons.
 Missing or canceled pairs cannot satisfy it.

@@ -18,11 +18,9 @@ if sys.platform == "darwin":
 elif sys.platform == "linux":
     OS_NAME = "linux"
 
-PYTHON_VERSION = "py311"
-if sys.version_info.major == 3 and sys.version_info.minor == 11:
-    PYTHON_VERSION = "py311"
-elif sys.version_info.major == 3 and sys.version_info.minor == 13:
-    PYTHON_VERSION = "py313"
+if sys.version_info[:2] != (3, 13):
+    raise RuntimeError("Character DNA requires Python 3.13")
+PYTHON_VERSION = "py313"
 
 
 # import this to ensure that mathutils is available

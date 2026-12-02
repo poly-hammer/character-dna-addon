@@ -37,6 +37,7 @@ classes = [
     operators.GenerateMaterial,
     operators.DuplicateRigInstance,
     operators.AddHeadTextureLogicNode,
+    operators.UpgradeHeadTextureLogic,
     operators.ReportError,
     operators.ReportErrorWithFix,
     operators.UILIST_RIG_INSTANCE_OT_entry_move,

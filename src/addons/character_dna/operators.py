@@ -25,6 +25,7 @@ from .properties import BlendFileCharacterCollection, CharacterImportProperties
 from .typing import *  # noqa: F403
 from .ui import callbacks, importer
 from .utilities import migration, reference
+from .utilities.head_shader import can_upgrade_head_shader, upgrade_head_shader_node
 from .validators import ValidationReport
 
 
@@ -1958,6 +1959,28 @@ class AddHeadTextureLogicNode(bpy.types.Operator):
                     if getattr(owner, f"{component}_material") == active_material:
                         sync_material_drivers(owner, component)
 
+        return {"FINISHED"}
+
+
+class UpgradeHeadTextureLogic(bpy.types.Operator):
+    """Update the Normal Format menu on the selected head shader"""
+
+    bl_idname = f"{ToolInfo.NAME}.upgrade_head_texture_logic"
+    bl_label = "Upgrade Head Texture Logic"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context: "Context") -> bool:
+        node = getattr(context, "active_node", None)
+        if not isinstance(node, bpy.types.ShaderNodeGroup) or not node.node_tree:
+            return False
+        if not node.id_data.is_editable or node.id_data.override_library or not can_upgrade_head_shader(node.node_tree):
+            cls.poll_message_set("Select a local head shader with its original conversion or earlier format menu")
+            return False
+        return True
+
+    def execute(self, context: "Context") -> set[str]:
+        upgrade_head_shader_node(context.active_node)
         return {"FINISHED"}
 
 

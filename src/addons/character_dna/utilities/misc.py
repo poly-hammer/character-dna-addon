@@ -44,6 +44,7 @@ from ..constants import (
 from ..rig_instance import begin_render, end_render
 from ..typing import *  # noqa: F403
 from . import get_active_rig_instance
+from .head_shader import has_normal_format
 
 
 logger = logging.getLogger(__name__)
@@ -146,7 +147,7 @@ def preserve_context(func: Callable) -> Callable:
 
 
 @contextlib.contextmanager
-def preserved_context() -> Generator[dict[str, Any], None, None]:
+def preserved_context() -> Generator[dict[str, Any]]:
     """Context manager that snapshots the current scene context on entry and
     restores it on exit. Disables dependency graph evaluation for the duration
     so that intermediate mode/selection changes do not trigger rig evaluation.
@@ -315,7 +316,7 @@ def apply_transforms(
             apply_transforms(child_object, location=location, rotation=rotation, scale=scale, recursive=recursive)
 
 
-def walk_children(scene_object: bpy.types.Object) -> Generator[bpy.types.Object, None, None]:
+def walk_children(scene_object: bpy.types.Object) -> Generator[bpy.types.Object]:
     yield scene_object
     for child in scene_object.children:
         yield from walk_children(child)
@@ -816,20 +817,31 @@ def import_head_texture_logic_node(topology_type: str | None = None) -> bpy.type
     name = HEAD_TEXTURE_LOGIC_NODE_LABEL
     if topology_type:
         name = f"{name} ({topology_type})"
-        # Blender 4.5 limits datablock names to 63 UTF-8 bytes. Keep long types
-        # distinct and addressable when they share the same display-name prefix.
+        # Keep the cache names used by existing files for long topology types.
         if len(name.encode("utf-8")) > 63:
             digest = hashlib.sha256(topology_type.encode("utf-8")).hexdigest()[:32]
             name = f"{HEAD_TEXTURE_LOGIC_NODE_LABEL} [{digest}]"
-    existing = bpy.data.node_groups.get(name)
-    if existing:
+    existing = bpy.data.node_groups.get((name, None))
+    if existing and has_normal_format(existing):
         return existing
+    if existing:
+        # A saved group may use the old interface or have artist-authored wiring.
+        # Keep it available to its current users and reuse the new group on subsequent adds.
+        for cached in bpy.data.node_groups:
+            if (
+                cached.library is None
+                and cached.get("character_dna_head_cache_name") == name
+                and has_normal_format(cached)
+            ):
+                return cached
     with bpy.data.libraries.load(str(MATERIALS_FILE_PATH), link=False) as (source, target):
         if HEAD_TEXTURE_LOGIC_NODE_LABEL not in source.node_groups:
             return None
         target.node_groups = [HEAD_TEXTURE_LOGIC_NODE_LABEL]
     group = target.node_groups[0]
     group.name = name
+    if existing:
+        group["character_dna_head_cache_name"] = name
     return group
 
 
@@ -870,7 +882,7 @@ def reduce_close_floats(float_list: list[float], tolerance: float = DEFAULT_UV_T
     return reduced_list
 
 
-def shell(command: str, **kwargs: Any) -> Generator[str, None, None]:
+def shell(command: str, **kwargs: Any) -> Generator[str]:
     """
     Runs the command is a fully qualified shell.
 
