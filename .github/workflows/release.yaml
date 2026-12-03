@@ -30,55 +30,6 @@ jobs:
     with:
       python-version: "3.13"
 
-  test-blender-4-5-ubuntu-latest:
-    needs: [lint]
-    name: Blender 4.5 Tests
-    uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-tests.yaml@main
-    secrets: inherit
-    with:
-      timeout-minutes: 90
-      python-version: "3.11"
-      blender-version: "4.5"
-      runner-os: "ubuntu-latest"
-      addon-id: "character_dna"
-      base: "character-dna"
-      base-branch: ${{ github.ref }}
-      test-env: |
-        PYTEST_ADDOPTS=--test-run-report=reports/test-run.json
-
-  test-blender-4-5-windows-latest:
-    needs: [lint]
-    name: Blender 4.5 Tests
-    uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-tests.yaml@main
-    secrets: inherit
-    with:
-      timeout-minutes: 90
-      python-version: "3.11"
-      blender-version: "4.5"
-      runner-os: "windows-latest"
-      addon-id: "character_dna"
-      base: "character-dna"
-      base-branch: ${{ github.ref }}
-      test-env: |
-        PYTEST_ADDOPTS=--test-run-report=reports/test-run.json
-
-  test-blender-4-5-macos-latest:
-    needs: [lint]
-    name: Blender 4.5 Tests
-    uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-tests.yaml@main
-    secrets: inherit
-    with:
-      timeout-minutes: 90
-      python-version: "3.11"
-      blender-version: "4.5"
-      runner-os: "macos-latest"
-      addon-id: "character_dna"
-      base: "character-dna"
-      base-branch: ${{ github.ref }}
-      test-env: |
-        PYTEST_ADDOPTS=--test-run-report=reports/test-run.json
-
-  # Test with Blender 5.2
   test-blender-5-2-ubuntu-latest:
     needs: [lint]
     name: Blender 5.2 Tests
@@ -127,15 +78,64 @@ jobs:
       test-env: |
         PYTEST_ADDOPTS=--test-run-report=reports/test-run.json
 
+  # Test with Blender 5.3
+  test-blender-5-3-ubuntu-latest:
+    needs: [lint]
+    name: Blender 5.3 Tests
+    uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-tests.yaml@main
+    secrets: inherit
+    with:
+      timeout-minutes: 90
+      python-version: "3.13"
+      blender-version: "5.3"
+      runner-os: "ubuntu-latest"
+      addon-id: "character_dna"
+      base: "character-dna"
+      base-branch: ${{ github.ref }}
+      test-env: |
+        PYTEST_ADDOPTS=--test-run-report=reports/test-run.json
+
+  test-blender-5-3-windows-latest:
+    needs: [lint]
+    name: Blender 5.3 Tests
+    uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-tests.yaml@main
+    secrets: inherit
+    with:
+      timeout-minutes: 90
+      python-version: "3.13"
+      blender-version: "5.3"
+      runner-os: "windows-latest"
+      addon-id: "character_dna"
+      base: "character-dna"
+      base-branch: ${{ github.ref }}
+      test-env: |
+        PYTEST_ADDOPTS=--test-run-report=reports/test-run.json
+
+  test-blender-5-3-macos-latest:
+    needs: [lint]
+    name: Blender 5.3 Tests
+    uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-tests.yaml@main
+    secrets: inherit
+    with:
+      timeout-minutes: 90
+      python-version: "3.13"
+      blender-version: "5.3"
+      runner-os: "macos-latest"
+      addon-id: "character_dna"
+      base: "character-dna"
+      base-branch: ${{ github.ref }}
+      test-env: |
+        PYTEST_ADDOPTS=--test-run-report=reports/test-run.json
+
   release:
     needs:
       [
+        test-blender-5-3-ubuntu-latest,
+        test-blender-5-3-windows-latest,
+        test-blender-5-3-macos-latest,
         test-blender-5-2-ubuntu-latest,
         test-blender-5-2-windows-latest,
         test-blender-5-2-macos-latest,
-        test-blender-4-5-ubuntu-latest,
-        test-blender-4-5-windows-latest,
-        test-blender-4-5-macos-latest,
       ]
     name: Release
     uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-release.yaml@main

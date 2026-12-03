@@ -11,10 +11,11 @@ on:
         default: ubuntu-latest / 5.2
         options:
           - ubuntu-latest / 5.2
-          - windows-latest / 4.5
+          - ubuntu-latest / 5.3
           - windows-latest / 5.2
-          - macos-latest / 4.5
+          - windows-latest / 5.3
           - macos-latest / 5.2
+          - macos-latest / 5.3
       repetitions:
         description: Sequential matched pairs, including the original slow suite
         required: true
@@ -50,16 +51,16 @@ jobs:
 
           system, blender = os.environ["BENCHMARK_LANE"].split(" / ")
           supported = {
-              ("ubuntu-latest", "5.2"),
-              ("windows-latest", "4.5"), ("windows-latest", "5.2"),
-              ("macos-latest", "4.5"), ("macos-latest", "5.2"),
+              ("ubuntu-latest", "5.2"), ("ubuntu-latest", "5.3"),
+              ("windows-latest", "5.2"), ("windows-latest", "5.3"),
+              ("macos-latest", "5.2"), ("macos-latest", "5.3"),
           }
           repetitions = int(os.environ["BENCHMARK_REPETITIONS"])
           if (system, blender) not in supported or repetitions not in (1, 3):
               raise ValueError("Choose a supported lane and one or three pairs")
           matrix = {"include": [
               {"os": system, "blender": blender,
-               "python": "3.11" if blender == "4.5" else "3.13",
+               "python": "3.13",
                "repetition": repeat}
               for repeat in range(1, repetitions + 1)
           ]}

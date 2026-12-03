@@ -73,6 +73,33 @@ def test_head_default_pose_resets_drivers_and_preview(character):
             editor.revert(bpy.context)
 
 
+@pytest.mark.parametrize("finish", ["commit", "revert"])
+def test_rbf_editor_restores_selected_pose_and_driver_rotation(character, finish):
+    from character_dna.editors.rbf_editor.editor import RBFEditor
+
+    properties = character.rbf_editor
+    bpy.context.scene.frame_set(7, subframe=0.25)
+    solver = properties.rbf_solver_list[0]
+    turned = solver.poses.find("turnUp_55")
+    assert turned >= 0
+    solver.poses_active_index = turned
+    bpy.context.view_layer.update()
+    driver = character.edit_target.driver_rig.pose.bones[solver.poses[turned].drivers[0].name]
+    before = np.array(driver.matrix_basis)
+    weights = list(character.head_instance.getRBFControlValues())
+    editor = RBFEditor.for_instance(character)
+    editor.enter(bpy.context)
+    bpy.context.scene.frame_set(10)
+    solver.poses_active_index = solver.poses.find("default")
+    assert not np.allclose(driver.matrix_basis, before, atol=2e-5)
+    getattr(editor, finish)(bpy.context)
+    assert bpy.context.scene.frame_current_final == pytest.approx(7.25)
+    solver = properties.rbf_solver_list[properties.rbf_solver_list_active_index]
+    assert solver.poses[solver.poses_active_index].name == "turnUp_55"
+    np.testing.assert_allclose(driver.matrix_basis, before, atol=2e-5)
+    np.testing.assert_allclose(character.head_instance.getRBFControlValues(), weights, atol=2e-5)
+
+
 def test_solver_list_refresh_preserves_live_pose(character):
     instance = character
     solver = instance.rbf_editor.rbf_solver_list[0]
@@ -218,7 +245,16 @@ def test_shape_import_availability_matches_selected_dna(character):
         panel = SimpleNamespace(layout=layout)
         panel._draw_empty_state = MethodType(CHARACTER_DNA_PT_shape_keys._draw_empty_state, panel)
         CHARACTER_DNA_PT_shape_keys.draw(panel, bpy.context)
-        assert f"No shape keys on {instance.name}. {count} in {kind} DNA" in layout.labels
+        targets = sum(
+            instance.edit_target.dna_reader.getBlendShapeTargetCount(mesh)
+            for mesh in instance.edit_target.mesh_index_lookup
+        )
+        expected = (
+            f"{targets} DNA shape targets to import."
+            if targets
+            else f"No DNA shape targets are assigned to {kind} meshes."
+        )
+        assert expected in layout.labels
         assert (f"{ToolInfo.NAME}.import_shape_keys" in layout.operators) == bool(count)
         assert "generate_neutral_shapes" not in layout.properties
         generate = "generate_rbf_shape_keys" if kind == "body" else "generate_neutral_shape_keys"
@@ -229,3 +265,27 @@ def test_shape_import_availability_matches_selected_dna(character):
         operator = SimpleNamespace(report=lambda _level, message, reports=reports: reports.append(message))
         assert ImportShapeKeys.validate(operator, bpy.context) == bool(count)
         assert bool(reports) == (count == 0)
+
+
+@pytest.mark.parametrize("character", [False], indirect=True)
+def test_head_only_mesh_filter_handles_missing_body_and_stale_selection(character):
+    editor = character.shape_key_editor
+    character.head_mesh.shape_key_add(name="Basis", from_mix=False)
+    editor["active_shape_key_mesh_name"] = 8
+    assert editor.active_shape_key_mesh_name == character.head_mesh.name
+    character.editor_component = "body"
+    assert editor.active_shape_key_mesh_name == "__NO_SHAPE_KEY_MESH__"
+    assert not bpy.ops.character_dna.import_shape_keys.poll()
+    character.editor_component = "head"
+    assert editor.active_shape_key_mesh_name == character.head_mesh.name
+
+
+def test_channel_definitions_without_mesh_targets_cannot_start_import(character, monkeypatch):
+    from character_dna.rig_component import RigComponent
+
+    reader = MagicMock(wraps=character.head_dna_reader)
+    reader.getBlendShapeTargetCount.return_value = 0
+    monkeypatch.setattr(RigComponent, "dna_reader", property(lambda _self: reader))
+    assert reader.getBlendShapeChannelCount() > 0
+    assert not bpy.ops.character_dna.import_shape_keys.poll()
+    assert not bpy.ops.character_dna.generate_neutral_shape_keys.poll()

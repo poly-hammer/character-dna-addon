@@ -10,11 +10,12 @@ from pathlib import Path
 
 
 LANES = (
-    ("windows-latest", "4.5"),
-    ("macos-latest", "4.5"),
     ("ubuntu-latest", "5.2"),
+    ("ubuntu-latest", "5.3"),
     ("windows-latest", "5.2"),
+    ("windows-latest", "5.3"),
     ("macos-latest", "5.2"),
+    ("macos-latest", "5.3"),
 )
 ENVIRONMENT_KEYS = ("python", "blender", "coverage", "pytest", "ci_corpus")
 
@@ -64,8 +65,7 @@ def combine(root: Path) -> dict:
             if any(value is None for value in values) or len(set(values)) != 1:
                 errors.append(f"{system} {blender}: {key} differs or is missing")
         environment = pairs[0]["environment"]
-        python = "3.11" if blender == "4.5" else "3.13"
-        for key, expected in (("blender", blender), ("python", python)):
+        for key, expected in (("blender", blender), ("python", "3.13")):
             if not str(environment.get(key, "")).startswith(expected):
                 errors.append(f"{system} {blender}: expected {key} {expected}")
         if environment.get("ci_corpus") is not True:

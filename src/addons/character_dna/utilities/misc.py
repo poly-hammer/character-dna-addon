@@ -28,6 +28,7 @@ from ..constants import (
     DEFAULT_UV_TOLERANCE,
     EXCLUDED_FACE_BOARD_CONTROLS,
     EYE_AIM_BONES,
+    FACE_BOARD_EXCLUDED_CONTROLS,
     FACE_BOARD_FILE_PATH,
     FACE_BOARD_NAME,
     FACE_BOARD_SWITCHES,
@@ -43,6 +44,7 @@ from ..constants import (
 from ..rig_instance import begin_render, end_render
 from ..typing import *  # noqa: F403
 from . import get_active_rig_instance
+from .head_shader import has_normal_format
 
 
 logger = logging.getLogger(__name__)
@@ -145,7 +147,7 @@ def preserve_context(func: Callable) -> Callable:
 
 
 @contextlib.contextmanager
-def preserved_context() -> Generator[dict[str, Any], None, None]:
+def preserved_context() -> Generator[dict[str, Any]]:
     """Context manager that snapshots the current scene context on entry and
     restores it on exit. Disables dependency graph evaluation for the duration
     so that intermediate mode/selection changes do not trigger rig evaluation.
@@ -314,7 +316,7 @@ def apply_transforms(
             apply_transforms(child_object, location=location, rotation=rotation, scale=scale, recursive=recursive)
 
 
-def walk_children(scene_object: bpy.types.Object) -> Generator[bpy.types.Object, None, None]:
+def walk_children(scene_object: bpy.types.Object) -> Generator[bpy.types.Object]:
     yield scene_object
     for child in scene_object.children:
         yield from walk_children(child)
@@ -487,20 +489,6 @@ def pre_render(*_: Any) -> None:
 
 def post_render(*_: Any) -> None:
     end_render()
-
-
-def post_save(*_: Any) -> None:
-    instance = get_active_rig_instance()
-    if not instance:
-        return
-
-    # Create a DNA backup (Pro editors only; no-op in the free edition).
-    try:
-        from ..editors.backup_manager.core import BackupType, create_backup
-    except ImportError:
-        return
-
-    create_backup(instance, BackupType.BLENDER_FILE_SAVE)
 
 
 def create_empty(empty_name: str) -> bpy.types.Object:
@@ -824,18 +812,37 @@ def report_error_panel(title: str, message: str, fix: Callable | None = None, wi
     )
 
 
-def import_head_texture_logic_node() -> bpy.types.NodeTree | None:
-    sep = "\\"
-    if sys.platform != "win32":
-        sep = "/"
-
-    node_group = bpy.data.node_groups.get(HEAD_TEXTURE_LOGIC_NODE_LABEL)
-    if not node_group:
-        directory_path = f"{MATERIALS_FILE_PATH}{sep}NodeTree{sep}"
-        file_path = f"{MATERIALS_FILE_PATH}{sep}NodeTree{sep}{HEAD_TEXTURE_LOGIC_NODE_LABEL}"
-        bpy.ops.wm.append(filepath=file_path, filename=HEAD_TEXTURE_LOGIC_NODE_LABEL, directory=directory_path)
-        return bpy.data.node_groups.get(HEAD_TEXTURE_LOGIC_NODE_LABEL)
-    return node_group
+def import_head_texture_logic_node(topology_type: str | None = None) -> bpy.types.NodeTree | None:
+    """Append and reuse a separate shader hierarchy for each declared mask layout."""
+    name = HEAD_TEXTURE_LOGIC_NODE_LABEL
+    if topology_type:
+        name = f"{name} ({topology_type})"
+        # Keep the cache names used by existing files for long topology types.
+        if len(name.encode("utf-8")) > 63:
+            digest = hashlib.sha256(topology_type.encode("utf-8")).hexdigest()[:32]
+            name = f"{HEAD_TEXTURE_LOGIC_NODE_LABEL} [{digest}]"
+    existing = bpy.data.node_groups.get((name, None))
+    if existing and has_normal_format(existing):
+        return existing
+    if existing:
+        # A saved group may use the old interface or have artist-authored wiring.
+        # Keep it available to its current users and reuse the new group on subsequent adds.
+        for cached in bpy.data.node_groups:
+            if (
+                cached.library is None
+                and cached.get("character_dna_head_cache_name") == name
+                and has_normal_format(cached)
+            ):
+                return cached
+    with bpy.data.libraries.load(str(MATERIALS_FILE_PATH), link=False) as (source, target):
+        if HEAD_TEXTURE_LOGIC_NODE_LABEL not in source.node_groups:
+            return None
+        target.node_groups = [HEAD_TEXTURE_LOGIC_NODE_LABEL]
+    group = target.node_groups[0]
+    group.name = name
+    if existing:
+        group["character_dna_head_cache_name"] = name
+    return group
 
 
 def dependencies_are_valid() -> bool:
@@ -875,7 +882,7 @@ def reduce_close_floats(float_list: list[float], tolerance: float = DEFAULT_UV_T
     return reduced_list
 
 
-def shell(command: str, **kwargs: Any) -> Generator[str, None, None]:
+def shell(command: str, **kwargs: Any) -> Generator[str]:
     """
     Runs the command is a fully qualified shell.
 
@@ -986,15 +993,12 @@ def extract_rig_instance_data_from_blend_file(blend_file_path: Path) -> tuple[di
     return {}, "Failed to extract rig instance data."
 
 
-def reset_face_board_controls(face_board_object: bpy.types.Object) -> None:
-    """Return a face board's expression controls to neutral.
-
-    Only leaf ``CTRL_`` bones are moved, so the panel's layout and switch bones keep the
-    positions that define the board itself.
-
-    Args:
-        face_board_object: The face board armature object.
-    """
+def reset_face_board_controls(
+    face_board_object: bpy.types.Object,
+    *,
+    excluded_controls: frozenset[str] = frozenset(FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS),
+) -> None:
+    """Clear leaf controls except those reserved for the board layout or by the caller."""
     if not face_board_object.pose:
         return
 
@@ -1002,9 +1006,17 @@ def reset_face_board_controls(face_board_object: bpy.types.Object) -> None:
         if (
             not pose_bone.bone.children
             and pose_bone.name.startswith("CTRL_")
-            and pose_bone.name not in FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS
+            and pose_bone.name not in excluded_controls
         ):
             pose_bone.location = Vector((0.0, 0.0, 0.0))
+
+
+def set_face_board_controls(face_board_object: bpy.types.Object, controls: dict[str, dict]) -> None:
+    """Apply the expression control locations stored in a face pose preset."""
+    for name, transform in controls.items():
+        bone = face_board_object.pose.bones.get(name)
+        if bone and name not in FACE_BOARD_EXCLUDED_CONTROLS:
+            bone.location = Vector(transform["location"])
 
 
 def duplicate_face_board(name: str) -> bpy.types.Object | None:

@@ -18,8 +18,7 @@ from mathutils import Euler, Matrix, Vector
 # local imports
 from ..constants import (
     BODY_MAPS,
-    EXCLUDED_FACE_BOARD_CONTROLS,
-    FACE_BOARD_SWITCHES,
+    FACE_BOARD_EXCLUDED_CONTROLS,
     HEAD_MAPS,
     HEAD_TO_BODY_LOD_MAPPING,
     INTERNAL_BONE_COLLECTION,
@@ -852,14 +851,9 @@ def poll_body_rig_bone_selection(_: bpy.types.Operator, context: "Context") -> b
     return context.mode == "POSE" and bool(context.selected_pose_bones) and instance.body_rig == context.active_object
 
 
-def poll_head_materials(self: "RigInstance", material: bpy.types.Material) -> bool:  # noqa: ARG001
-    node = get_head_texture_logic_node(material)
-    return bool(node)
-
-
-def poll_body_materials(self: "RigInstance", material: bpy.types.Material) -> bool:  # noqa: ARG001
-    node = get_body_texture_logic_node(material)
-    return bool(node)
+def poll_texture_material(_instance: "RigInstance", material: bpy.types.Material) -> bool:
+    """A material can be assigned before its RigLogic texture node is added."""
+    return material.node_tree is not None
 
 
 def poll_face_boards(self: "RigInstance", scene_object: bpy.types.Object) -> bool:  # noqa: ARG001
@@ -921,7 +915,7 @@ def update_evaluate_rbfs_value(self: "RigInstance", context: "Context"):
 
 def _apply_reference_face_pose(instance: "RigInstance", preview: str) -> None:
     """Apply expression controls only; referenced head/body poses remain source-owned."""
-    from ..utilities import reset_face_board_controls
+    from ..utilities import reset_face_board_controls, set_face_board_controls
 
     if not instance.face_board or is_face_board_readonly(instance):
         return
@@ -930,11 +924,8 @@ def _apply_reference_face_pose(instance: "RigInstance", preview: str) -> None:
         return
     with pose_path.open() as stream:
         data = json.load(stream)
-    reset_face_board_controls(instance.face_board)
-    for bone_name, transform in data.get("face_board", {}).items():
-        bone = instance.face_board.pose.bones.get(bone_name)
-        if bone and bone_name not in FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS:
-            bone.location = Vector(transform["location"])
+    reset_face_board_controls(instance.face_board, excluded_controls=FACE_BOARD_EXCLUDED_CONTROLS)
+    set_face_board_controls(instance.face_board, data.get("face_board", {}))
 
 
 def update_face_pose(self: "CharacterFaceBoardProperties", context: "Context"):
@@ -1080,6 +1071,20 @@ def update_body_output_items(self: "RigInstance | None", context: "Context"):  #
 
 def update_head_output_items(self: "RigInstance | None", context: "Context"):  # noqa: ARG001
     _update_output_items(context, "head")
+
+
+def update_head_material(instance: "RigInstance", context: "Context") -> None:
+    from ..runtime.controller import sync_material_drivers
+
+    update_head_output_items(instance, context)
+    sync_material_drivers(instance, "head")
+
+
+def update_body_material(instance: "RigInstance", context: "Context") -> None:
+    from ..runtime.controller import sync_material_drivers
+
+    update_body_output_items(instance, context)
+    sync_material_drivers(instance, "body")
 
 
 def _update_output_items(context: "Context", component: str) -> None:  # noqa: PLR0912

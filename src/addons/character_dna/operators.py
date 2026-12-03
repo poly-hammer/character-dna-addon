@@ -25,6 +25,7 @@ from .properties import BlendFileCharacterCollection, CharacterImportProperties
 from .typing import *  # noqa: F403
 from .ui import callbacks, importer
 from .utilities import migration, reference
+from .utilities.head_shader import can_upgrade_head_shader, upgrade_head_shader_node
 from .validators import ValidationReport
 
 
@@ -1870,6 +1871,7 @@ class AddHeadTextureLogicNode(bpy.types.Operator):
 
     bl_idname = f"{ToolInfo.NAME}.add_head_texture_logic_node"
     bl_label = "Add Rig Logic Texture Node"
+    bl_options = {"REGISTER", "UNDO"}
 
     @classmethod
     def get_active_material(cls, context: "Context") -> bpy.types.Material | None:
@@ -1880,6 +1882,35 @@ class AddHeadTextureLogicNode(bpy.types.Operator):
                 if material.node_tree == node_tree:
                     return material
         return None
+
+    @staticmethod
+    def get_material_instance(context: "Context", material: bpy.types.Material) -> "RigInstance | None":
+        """Resolve the edited material even when the Shader Editor is pinned to another rig."""
+        properties = utilities.get_addon_scene_properties(context)
+        if not properties:
+            return None
+        instances = properties.rig_instance_list
+        obj = context.active_object
+        if obj and obj.type == "MESH" and any(slot.material == material for slot in obj.material_slots):
+            armature = obj.find_armature()
+            for instance in instances:
+                if instance.head_mesh == obj or (armature and instance.head_rig == armature):
+                    return instance
+        for instance in instances:
+            if material in (instance.head_material, instance.body_material) or (
+                instance.head_mesh and any(slot.material == material for slot in instance.head_mesh.material_slots)
+            ):
+                return instance
+        # A pinned shader may belong to a lower LOD with its own material.
+        rigs = {
+            obj.find_armature()
+            for obj in context.scene.objects
+            if obj.type == "MESH" and any(slot.material == material for slot in obj.material_slots)
+        }
+        for instance in instances:
+            if instance.head_rig and instance.head_rig in rigs:
+                return instance
+        return callbacks.get_active_rig_instance()
 
     @classmethod
     def poll(cls, context: "Context") -> bool | None:
@@ -1894,6 +1925,8 @@ class AddHeadTextureLogicNode(bpy.types.Operator):
         return None
 
     def execute(self, context: "Context") -> set[str]:
+        from .runtime.controller import sync_material_drivers
+
         space = context.space_data
         node_tree = space.node_tree  # type: ignore[attr-defined]
         cursor_location = space.cursor_location  # type: ignore[attr-defined]
@@ -1903,20 +1936,51 @@ class AddHeadTextureLogicNode(bpy.types.Operator):
             self.report({"ERROR"}, "Could not find the active material")
             return {"CANCELLED"}
 
-        texture_logic_node = utilities.import_head_texture_logic_node()
+        instance = self.get_material_instance(context, active_material)
+        atlas = utilities.head_mask_atlas(instance)
+        texture_logic_node = utilities.import_head_texture_logic_node(atlas.topology_type)
         if not texture_logic_node:
             self.report({"ERROR"}, "Could not import the Texture Logic Node")
             return {"CANCELLED"}
 
+        utilities.setup_texture_logic_node_groups("head", texture_logic_node, atlas.path)
         node = node_tree.nodes.new(type="ShaderNodeGroup")
         node.name = f"{active_material.name}_{HEAD_TEXTURE_LOGIC_NODE_NAME}"
         node.label = f"{active_material.name} {HEAD_TEXTURE_LOGIC_NODE_LABEL}"
         node.node_tree = texture_logic_node
         node.location = cursor_location
 
-        # apply the same masks, placeholder textures, and node settings corrections
-        # that a material import performs so the manually added node evaluates correctly
-        utilities.setup_texture_logic_node_groups("head")
+        # The topology lookup may fall back to an active rig. Driver ownership
+        # comes only from an explicit component material assignment.
+        for scene in bpy.data.scenes:
+            properties = getattr(scene, ToolInfo.NAME, None)
+            for owner in getattr(properties, "rig_instance_list", ()):
+                for component in ("head", "body"):
+                    if getattr(owner, f"{component}_material") == active_material:
+                        sync_material_drivers(owner, component)
+
+        return {"FINISHED"}
+
+
+class UpgradeHeadTextureLogic(bpy.types.Operator):
+    """Update the Normal Format menu on the selected head shader"""
+
+    bl_idname = f"{ToolInfo.NAME}.upgrade_head_texture_logic"
+    bl_label = "Upgrade Head Texture Logic"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context: "Context") -> bool:
+        node = getattr(context, "active_node", None)
+        if not isinstance(node, bpy.types.ShaderNodeGroup) or not node.node_tree:
+            return False
+        if not node.id_data.is_editable or node.id_data.override_library or not can_upgrade_head_shader(node.node_tree):
+            cls.poll_message_set("Select a local head shader with its original conversion or earlier format menu")
+            return False
+        return True
+
+    def execute(self, context: "Context") -> set[str]:
+        upgrade_head_shader_node(context.active_node)
         return {"FINISHED"}
 
 

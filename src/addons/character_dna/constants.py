@@ -253,6 +253,9 @@ FACE_BOARD_SWITCHES = ["CTRL_rigLogicSwitch", "CTRL_lookAtSwitch", "CTRL_faceGUI
 
 EXCLUDED_FACE_BOARD_CONTROLS = ["CTRL_rigLogic", "CTRL_expressions", "CTRL_faceGUI"]
 
+# Expression presets and face board FBX imports leave the eye-aim rig to the animator.
+FACE_BOARD_EXCLUDED_CONTROLS = frozenset(EYE_AIM_BONES + FACE_BOARD_SWITCHES + EXCLUDED_FACE_BOARD_CONTROLS)
+
 HEAD_TO_BODY_LOD_MAPPING = {0: 0, 1: 0, 2: 1, 3: 1, 4: 2, 5: 2, 6: 3, 7: 3}
 
 # Set to Ada's height, but locations will be scaled proportionally to match spine_04 location from DNA file.

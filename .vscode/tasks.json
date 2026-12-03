@@ -161,7 +161,6 @@
             "type": "pickString",
             "default": "5.2",
             "options": [
-                "4.5",
                 "5.2",
                 "5.3"
             ],

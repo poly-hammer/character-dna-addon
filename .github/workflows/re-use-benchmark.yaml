@@ -5,12 +5,12 @@ on:
       python-version:
         required: false
         type: string
-        default: "3.11"
+        default: "3.13"
         description: "Python version to use"
       blender-version:
         required: true
         type: string
-        description: "Blender version (e.g., 4.2)"
+        description: "Blender version (e.g., 5.2)"
       runner-os:
         required: false
         type: string
@@ -37,7 +37,7 @@ on:
       python-version:
         required: false
         type: string
-        default: "3.11"
+        default: "3.13"
       blender-version:
         required: true
         type: string

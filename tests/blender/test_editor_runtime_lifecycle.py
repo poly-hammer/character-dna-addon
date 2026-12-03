@@ -175,6 +175,18 @@ def test_editor_lifecycle_is_not_legacy(character, monkeypatch, editor_name, fin
         properties.raw_controls_active_index = properties.raw_controls.find("CTRL_expressions.jawOpen")
     editor = next(cls.for_instance(instance) for cls in Editor._registry if cls.editor_id == editor_name)
     assert_current_scene()
+    head = instance.component("head")
+    names = ["CTRL_expressions.jawOpen", "CTRL_expressions.mouthLeft"]
+    indices = [
+        next(i for i in range(head.dna_reader.getRawControlCount()) if head.dna_reader.getRawControlName(i) == name)
+        for name in names
+    ]
+    state = head.state
+    for index, value in zip(indices, (0.63, 0.31), strict=True):
+        state.setRawControl(index, value)
+    head.manager.calculate(state)
+    assert engine.preview_controls(instance, state)
+    bpy.context.view_layer.update()
     editor.enter(bpy.context)
     assert editor.is_editing
     assert controller.is_suspended(instance)
@@ -183,6 +195,8 @@ def test_editor_lifecycle_is_not_legacy(character, monkeypatch, editor_name, fin
     assert not editor.is_editing
     assert not controller.is_suspended(instance)
     assert engine.binding_issues(instance) == []
+    graph = bpy.context.evaluated_depsgraph_get()
+    assert [engine.ui_raw_control_value(instance, i, graph) for i in indices] == pytest.approx([0.63, 0.31])
     assert_current_scene()
     assert_faceboard_live(instance)
 

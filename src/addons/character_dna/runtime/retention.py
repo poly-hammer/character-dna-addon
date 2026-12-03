@@ -33,6 +33,13 @@ def retained(instance: Any) -> bool:
     return engine.instance_id(instance) in _sessions
 
 
+def defer_material_sync(instance: Any, component: str) -> None:
+    """A retained editor borrows FCurves until resume; a discarded rig rebinds on install."""
+    snapshot = _sessions.get(engine.instance_id(instance))
+    if snapshot is not None:
+        snapshot.setdefault("material_changes", set()).add(component)
+
+
 def forget(instance: Any) -> None:
     _sessions.pop(engine.instance_id(instance), None)
 
@@ -260,13 +267,23 @@ def resume(instance: Any) -> list:
                 driver.expression = engine.SOLVE_EXPRESSION
             del carrier["authoring_paused"]
             carrier.update_tag()
-        restore_mutes(snapshot["curves"])
-        return snapshot["curves"]
+        return _resume_outputs(instance, carriers, snapshot)
     except (OSError, ValueError, RuntimeError, ReferenceError):
         logger.debug("Rebuilding runtime after editor changes", exc_info=True)
         engine.discard(instance)
         instance.destroy()
         return []
+
+
+def _resume_outputs(instance: Any, carriers: list, snapshot: dict) -> list:
+    restore_mutes(snapshot["curves"])
+    if not (changes := snapshot.get("material_changes")):
+        return snapshot["curves"]
+    for carrier in carriers:
+        if carrier["component"] in changes:
+            engine.sync_material_drivers(instance, carrier)
+    # The former material's FCurves may have been removed. Return live owners.
+    return _curves(carriers)
 
 
 def restore_mutes(curves: list) -> None:

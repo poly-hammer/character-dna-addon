@@ -18,6 +18,9 @@ These tests are CI-safe: a single head LOD is loaded with no body and no shape
 keys, so no full-vertex shape-key blocks are allocated.
 """
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 from constants import TEST_DNA_FOLDER
@@ -28,6 +31,33 @@ def _open_reader(dna_file_path):
     from character_dna.dna_io import get_dna_reader
 
     return get_dna_reader(file_path=dna_file_path, file_format="binary", data_layer="All")
+
+
+def test_copy_shape_target_remaps_compact_vertices():
+    from character_dna.dna_io import DNAExporter
+
+    reader = Mock()
+    reader.getVertexPositionCount.return_value = 4
+    reader.getVertexLayoutPositionIndices.return_value = [0, 2, 3]
+    reader.getFaceCount.return_value = 1
+    reader.getFaceVertexLayoutIndices.return_value = [0, 1, 2]
+    reader.getBlendShapeTargetCount.return_value = 1
+    reader.getBlendShapeChannelIndex.return_value = 17
+    reader.getBlendShapeTargetVertexIndices.return_value = [1, 3]
+    reader.getBlendShapeTargetDeltaXs.return_value = [10, 20]
+    reader.getBlendShapeTargetDeltaYs.return_value = [11, 21]
+    reader.getBlendShapeTargetDeltaZs.return_value = [12, 22]
+    mesh = SimpleNamespace(vertices=range(3), polygons=[SimpleNamespace(vertices=[0, 1, 2])])
+    writer = Mock()
+    exporter = SimpleNamespace(_dna_reader=reader, _dna_writer=writer, _mesh_blend_shape_channel_pairs=[])
+    DNAExporter._copy_mesh_shape_keys_from_source(exporter, 4, 0, SimpleNamespace(data=mesh), "head_lod0_mesh")
+    writer.setBlendShapeTargetVertexIndices.assert_called_once_with(
+        meshIndex=4, blendShapeTargetIndex=0, vertexIndices=[2]
+    )
+    writer.setBlendShapeTargetDeltas.assert_called_once_with(
+        meshIndex=4, blendShapeTargetIndex=0, deltas=[[20, 21, 22]]
+    )
+    assert exporter._mesh_blend_shape_channel_pairs == [(4, 17)]
 
 
 def _behavior_entity_counts(reader) -> dict:

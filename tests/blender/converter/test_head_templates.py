@@ -2,6 +2,7 @@
 
 import json
 
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,6 +38,36 @@ HEAD_INPUTS = {
         "eyelashes",
     },
 }
+
+
+@pytest.mark.parametrize("folder,component", [("head", "head"), ("full_body", "head"), ("full_body", "body")])
+def test_scan_store_template_preserves_shape_assignments(folder, component):
+    from character_dna.dna_io import get_dna_reader, release_dna_handle
+
+    root = templates.TEMPLATE_FOLDER / "../../../shared/resources/dna"
+    with ExitStack() as handles:
+        source = get_dna_reader(root / f"metahuman/full_body/{component}.dna", data_layer="Definition")
+        handles.callback(release_dna_handle, source)
+        reader = get_dna_reader(root / f"3d_scan_store/{folder}/{component}.dna")
+        handles.callback(release_dna_handle, reader)
+
+        def lod0_mappings(dna):
+            for index in dna.getMeshBlendShapeChannelMappingIndicesForLOD(0):
+                pair = dna.getMeshBlendShapeChannelMapping(index)
+                yield dna.getMeshName(pair.meshIndex), dna.getBlendShapeChannelName(pair.blendShapeChannelIndex)
+
+        meshes = reader.getMeshIndicesForLOD(0)
+        mesh_names = {reader.getMeshName(m) for m in meshes}
+        expected = sorted(pair for pair in lod0_mappings(source) if pair[0] in mesh_names)
+        targets = sorted(
+            (reader.getMeshName(m), reader.getBlendShapeChannelName(reader.getBlendShapeChannelIndex(m, t)))
+            for m in meshes
+            for t in range(reader.getBlendShapeTargetCount(m))
+        )
+        assert reader.getBlendShapeChannelCount() == source.getBlendShapeChannelCount()
+        assert len({channel for _, channel in expected}) == reader.getBlendShapeChannelCount()
+        assert sorted(lod0_mappings(reader)) == expected
+        assert targets == expected
 
 
 @pytest.mark.parametrize("filename,inputs", HEAD_INPUTS.items())
@@ -203,6 +234,8 @@ def test_head_conversion_preserves_primary_uv_and_relative_anatomy(empty_charact
     assert {path.name for path in tmp_path.glob("*.dna")} == {"head.dna"}
     instance = bpy.context.scene.character_dna.rig_instance_list["HeadPreset"]
     assert instance.head_rig and instance.face_board and not instance.body_rig
+    if filename.startswith("3d_scan_store"):
+        assert len(list(instance.component("head").shape_targets())) == 782
     output = TemplateReader(str(tmp_path / "head.dna"), "head")
     for name, shape in source.meshes.items():
         result = output.meshes[name]

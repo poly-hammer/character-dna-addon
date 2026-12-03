@@ -21,10 +21,12 @@ from .bindings import (
     Target,
     add_variable,
     install_targets,
+    material_targets,
     mute_targets,
     owned_curve,
     remove_targets,
     resolve_output_target,
+    sync_material_targets,
     validate_targets,
 )
 
@@ -70,8 +72,8 @@ MIGRATION_WARNING = "Legacy data detected. Run Migrate Legacy Data, then save th
 def capability() -> tuple[bool, str]:
     """Check availability without importing private Blender APIs or development paths."""
     global _module
-    if bpy.app.version < (4, 5, 0) or sys.version_info[:2] not in {(3, 11), (3, 13)}:
-        return False, "RigLogic requires Blender 4.5 or newer with supported Python bindings"
+    if bpy.app.version[:2] not in {(5, 2), (5, 3)} or sys.version_info[:2] != (3, 13):
+        return False, "RigLogic requires Blender 5.2 LTS or 5.3 with Python 3.13 bindings"
     try:
         if _module is None:
             from ..bindings import load_native_runtime
@@ -248,9 +250,14 @@ def _live_records() -> list[dict[str, Any]]:
     return records
 
 
-def active(instance: Any) -> bool:
-    """Whether native drivers own any output channels for the instance."""
-    return any(not record.get("paused") and _belongs_to(record["carrier"], instance) for record in _live_records())
+def active(instance: Any, component: str | None = None) -> bool:
+    """Whether native drivers own outputs for the instance or the specified component."""
+    return any(
+        not record.get("paused")
+        and (component is None or record["component"] == component)
+        and _belongs_to(record["carrier"], instance)
+        for record in _live_records()
+    )
 
 
 def bound_carriers(instance: Any) -> list[Any]:
@@ -351,6 +358,39 @@ def sync_settings(instance: Any, _context: Any = None) -> None:
         component = "head" if carrier["component"] == "switches" else carrier["component"]
         if not carrier.get("authoring_paused"):
             mute_targets(carrier, not (instance.auto_evaluate and getattr(instance, f"auto_evaluate_{component}")))
+
+
+def sync_material_drivers(instance: Any, carrier: Any) -> None:
+    """Update a bound component without rebuilding its native evaluator or other outputs."""
+    from ..dna_io import get_dna_reader, release_dna_handle
+
+    kind = carrier["component"]
+    component = instance.component(kind)
+    material = getattr(instance, f"{kind}_material")
+    targets = []
+    if material and material.node_tree and material.is_editable and not material.library:
+        reader = component.dna_reader
+        temporary_reader = None
+        try:
+            if reader is None:
+                # Loading a .blend restores portable drivers before authoring caches.
+                path = Path(bpy.path.abspath(component.dna_file_path))
+                temporary_reader = get_dna_reader(path, data_layer="Definition")
+                reader = temporary_reader
+            if reader is None:
+                raise ValueError(f"Could not read animated maps from {component.dna_file_path}")
+            maps_offset = 9 * carrier["joint_count"] + reader.getBlendShapeChannelCount()
+            if maps_offset + reader.getAnimatedMapCount() != len(carrier["outputs"]):
+                raise ValueError(f"The {kind} DNA output counts have changed. Rebuild native evaluation.")
+            targets = material_targets(component, reader, maps_offset, carrier)
+        finally:
+            release_dna_handle(temporary_reader)
+    muted = not (instance.auto_evaluate and getattr(instance, f"auto_evaluate_{kind}"))
+    sync_material_targets(carrier, targets, muted=muted)
+    if carrier.as_pointer() not in _records:
+        # A deleted driver can prevent hydration on load. Retry this component
+        # once the material edit has repaired its persisted targets.
+        hydrate([carrier])
 
 
 def missing_components(instance: Any) -> list[str]:
@@ -539,13 +579,13 @@ def restore() -> None:
     hydrate()
 
 
-def hydrate() -> None:
+def hydrate(candidates: list | None = None) -> None:
     """Adopt newly loaded compatible carriers without retiring existing sessions."""
     register_driver_namespace()
     if not capability()[0]:
         return
     _live_records()
-    for carrier in carriers():
+    for carrier in carriers() if candidates is None else candidates:
         try:
             if carrier.as_pointer() in _records:
                 _refresh_driver(carrier, initialized=False)
@@ -606,6 +646,7 @@ def install(instance: Any) -> None:  # noqa: PLR0912, PLR0915
     instance["native_runtime_id"] = identity
     prepared = []
     all_targets = []
+    claimed_sockets = set()
     for component in ("body", "head"):
         rig = getattr(instance, f"{component}_rig")
         if not rig or not getattr(instance, f"auto_evaluate_{component}"):
@@ -643,14 +684,13 @@ def install(instance: Any) -> None:  # noqa: PLR0912, PLR0915
                 targets.append(Target(block.id_data, block.path_from_id("value"), -1, shapes_offset + int(channel)))
                 initial[shapes_offset + int(channel)] = block.value
         maps_offset = shapes_offset + info["output_counts"][1]
-        node = instance.component(component).texture_masks_node
-        for name, channel in {
-            name: channel for channel, name in instance.component(component).animated_map_plan
-        }.items():
-            socket = node.inputs.get(name) if node else None
-            if socket:
-                targets.append(Target(socket.id_data, socket.path_from_id("default_value"), -1, maps_offset + channel))
-                initial[maps_offset + channel] = socket.default_value
+        rig_component = instance.component(component)
+        for target in material_targets(rig_component, rig_component.dna_reader, maps_offset):
+            key = (target.owner, target.path)
+            if key not in claimed_sockets:
+                claimed_sockets.add(key)
+                targets.append(target)
+                initial[target.channel] = target.owner.path_resolve(target.path)
         all_targets.extend(targets)
         prepared.append((component, rig, prepared_model, plans, targets, initial))
     validate_targets(all_targets)
@@ -882,7 +922,7 @@ def _graph_context(record: dict[str, Any], graph: Any) -> dict[str, Any]:
     return record["contexts"].get(key, {})
 
 
-def _store_preview(record: dict[str, Any], outputs: array, controls: dict[str, Any], shape_channel: int = -1) -> None:
+def _store_preview(record: dict[str, Any], outputs: array, controls: dict[str, Any], shapes: dict[int, float]) -> None:
     graph = bpy.context.evaluated_depsgraph_get()
     context = _graph_context(record, graph)
     source = _module.control_snapshot(context["session"])
@@ -895,7 +935,7 @@ def _store_preview(record: dict[str, Any], outputs: array, controls: dict[str, A
         "source_gui": array("f", source["gui"]),
         "frame": graph.scene_eval.frame_current_final,
         "lod": context["lod"],
-        "shape_channel": shape_channel,
+        "shape_overrides": {str(index): value for index, value in shapes.items()},
     }
     carrier["preview_revision"] = carrier.get("preview_revision", 0) + 1
     curve = carrier.animation_data.drivers.find('["epoch"]')
@@ -904,13 +944,16 @@ def _store_preview(record: dict[str, Any], outputs: array, controls: dict[str, A
     carrier.update_tag()
 
 
-def preview_controls(instance: Any, state: Any, component: str = "head") -> bool:
-    """Publish a calculated manual head pose through the existing native drivers."""
-    record = next(
-        (item for item in _live_records() if _belongs_to(item["carrier"], instance) and item["component"] == component),
-        None,
-    )
-    if record is None:
+def preview_controls(
+    instance: Any, state: Any, component: str = "head", *, shapes: dict[int, float] | None = None
+) -> bool:
+    """Publish a calculated manual pose through the existing native drivers."""
+    record = _component_record(instance, component)
+    if (
+        record is None
+        or record.get("paused")
+        or not (instance.auto_evaluate and getattr(instance, f"auto_evaluate_{component}"))
+    ):
         return False
     reader = getattr(instance, f"{component}_dna_reader")
     controls = {
@@ -921,7 +964,9 @@ def preview_controls(instance: Any, state: Any, component: str = "head") -> bool
     _module.transform_into(record["plan"], array("d", state.getJointOutputs()), outputs, component == "body")
     outputs.extend(state.getBlendShapeOutputs())
     outputs.extend(state.getAnimatedMapOutputs())
-    _store_preview(record, outputs, controls)
+    for index, value in (shapes or {}).items():
+        outputs[record["joint_count"] * 9 + index] = value
+    _store_preview(record, outputs, controls, shapes or {})
     return True
 
 
@@ -935,8 +980,18 @@ def preview_shape(instance: Any, channel: int, value: float, component: str = "h
     outputs = array("d", context["published"])
     outputs[record["joint_count"] * 9 + channel] = value
     controls = context.get("preview_controls") or _module.control_snapshot(context["session"])
-    _store_preview(record, outputs, controls, shape_channel=channel)
+    shapes = dict(controls.get("shape_overrides", {}))
+    shapes[channel] = value
+    _store_preview(record, outputs, controls, shapes)
     return True
+
+
+def visible_preview(instance: Any, component: str, graph: Any) -> dict | None:
+    """Return the preview actually displayed in this graph, including manual shape sliders."""
+    if not (instance.auto_evaluate and getattr(instance, f"auto_evaluate_{component}")):
+        return None
+    record = _component_record(instance, component)
+    return _graph_context(record, graph).get("preview_controls") if record and not record.get("paused") else None
 
 
 def _apply_preview(record: dict[str, Any], context: dict[str, Any], owner: Any, graph: Any, instance: Any) -> None:
@@ -951,11 +1006,14 @@ def _apply_preview(record: dict[str, Any], context: dict[str, Any], owner: Any, 
                 "outputs": array("d", data["outputs"]),
                 "frame": data["frame"],
                 "lod": data["lod"],
-                "shape_channel": data.get("shape_channel", -1),
+                "shape_overrides": {int(index): value for index, value in data.get("shape_overrides", {}).items()},
             }
             if data
             else None
         )
+        # Older saved previews recorded only the most recently adjusted shape.
+        if data and (channel := data.get("shape_channel", -1)) >= 0:
+            record["preview"]["shape_overrides"][channel] = data["outputs"][record["joint_count"] * 9 + channel]
     preview = record.get("preview")
     if preview is None:
         return
@@ -981,9 +1039,8 @@ def _apply_preview(record: dict[str, Any], context: dict[str, Any], owner: Any, 
     ):
         if enabled:
             published[start:end] = values[start:end]
-    if preview["shape_channel"] >= 0:
-        index = count + preview["shape_channel"]
-        published[index] = values[index]
+    for channel, value in preview["shape_overrides"].items():
+        published[count + channel] = value
     context["preview_controls"] = preview
 
 

@@ -24,7 +24,7 @@ from ..constants import (
 )
 from ..exceptions import InvalidComponentTypeError
 from ..typing import *  # noqa: F403  # noqa: F403
-from . import mesh_data
+from . import mesh_data, vertex_indices
 from .coordinates import DNA_ROTATION_MODE, CanonicalDNAWriter
 from .misc import get_dna_reader, get_dna_writer
 
@@ -904,29 +904,33 @@ class DNAExporter:
         (possibly renumbered) export mesh index. Used when the scene mesh has no
         shape keys, so the original blend shapes are preserved rather than dropped.
 
-        Blend-shape target vertex indices are position indices into the mesh, so this
-        is only safe when the vertex count is unchanged; if the artist swapped in a
-        custom-topology mesh without shape keys, the source targets can't be reused
-        and are dropped with a warning."""
-        source_vertex_count = self._dna_reader.getVertexPositionCount(source_mesh_index)
-        scene_vertex_count = len(mesh_object.data.vertices) if isinstance(mesh_object.data, bpy.types.Mesh) else 0
-        if source_vertex_count != scene_vertex_count:
-            logger.warning(
-                f'Mesh "{real_name}" has no shape keys in the scene and its vertex count '
-                f"({scene_vertex_count}) differs from the source DNA ({source_vertex_count}); "
-                "the source blend shape targets cannot be safely reused and will be dropped."
-            )
+        Compact imported meshes omit unused DNA positions. Remap sparse deltas
+        to the exported Blender vertex indices when that correspondence is known."""
+        target_count = self._dna_reader.getBlendShapeTargetCount(source_mesh_index)
+        if not target_count:
             return
+        source_vertex_count = self._dna_reader.getVertexPositionCount(source_mesh_index)
+        dna_to_scene = None
+        if source_vertex_count != len(mesh_object.data.vertices):
+            try:
+                position_ids = vertex_indices.for_mesh(self._dna_reader, source_mesh_index, mesh_object.data)
+            except ValueError as error:
+                logger.warning('Skipping source shape targets for mesh "%s": %s', real_name, error)
+                return
+            dna_to_scene = {position: local for local, position in enumerate(position_ids)}
 
-        for target_index in range(self._dna_reader.getBlendShapeTargetCount(source_mesh_index)):
+        for target_index in range(target_count):
             channel_index = self._dna_reader.getBlendShapeChannelIndex(source_mesh_index, target_index)
-            vertex_indices = [
+            indices = [
                 int(i) for i in self._dna_reader.getBlendShapeTargetVertexIndices(source_mesh_index, target_index)
             ]
             delta_xs = self._dna_reader.getBlendShapeTargetDeltaXs(source_mesh_index, target_index)
             delta_ys = self._dna_reader.getBlendShapeTargetDeltaYs(source_mesh_index, target_index)
             delta_zs = self._dna_reader.getBlendShapeTargetDeltaZs(source_mesh_index, target_index)
             deltas = [[float(x), float(y), float(z)] for x, y, z in zip(delta_xs, delta_ys, delta_zs, strict=False)]
+            if dna_to_scene is not None:
+                deltas = [delta for index, delta in zip(indices, deltas, strict=True) if index in dna_to_scene]
+                indices = [dna_to_scene[index] for index in indices if index in dna_to_scene]
 
             self._dna_writer.setBlendShapeChannelIndex(
                 meshIndex=export_mesh_index,
@@ -936,7 +940,7 @@ class DNAExporter:
             self._dna_writer.setBlendShapeTargetVertexIndices(
                 meshIndex=export_mesh_index,
                 blendShapeTargetIndex=target_index,
-                vertexIndices=vertex_indices,
+                vertexIndices=indices,
             )
             self._dna_writer.setBlendShapeTargetDeltas(
                 meshIndex=export_mesh_index,

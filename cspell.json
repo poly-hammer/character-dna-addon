@@ -110,6 +110,7 @@
             "description": "Source code - Blender API and addon technical terms",
             "words": [
                 "idprop",
+                "DirectXtoOpenGL",
                 "rebake",
                 "AVX",
                 "RAII-wrapped",

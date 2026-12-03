@@ -23,21 +23,20 @@ description = "Blender addon for importing/exporting MetaHuman DNA files with Ri
 keywords = ["blender", "metahuman", "dna", "riglogic", "animation", "3d"]
 name = "character-dna-addon"
 readme = "README.md"
-requires-python = ">=3.11,<3.14"
-version = "0.15.1"
+requires-python = ">=3.13,<3.14"
+version = "0.15.5"
 
 [project.optional-dependencies]
 dev = [
   "debugpy>=1.8.13",
-  "bpy>=4.5.1,<5.2; python_version < '3.13'",
-  "bpy>=5.2; python_version >= '3.13'",
+  "bpy>=5.2,<5.4",
   "pytest>=8.3.3",
   "pytest-dotenv>=0.5.2",
   "pytest-cov>=6.0.0",
   "pytest-html>=4.1.1",
   "genbadge[all]>=1.1.2",
   "mkdocs>=1.6.1",
-  "poly-hammer-utils>=0.4.5",
+  "poly-hammer-utils>=0.4.7",
   "ruff>=0.8.0",
   "pre-commit>=4.0.0"
 ]
@@ -124,12 +123,9 @@ packages = ["src/addons/character_dna"]
 # pre-built wheels the extension bundles
 [tool.uv.sources]
 pyufbx = [
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp311-cp311-win_amd64.whl", marker = "sys_platform == 'win32' and python_full_version >= '3.11' and python_full_version < '3.12'"},
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-win_amd64.whl", marker = "sys_platform == 'win32' and python_full_version >= '3.13' and python_full_version < '3.14'"},
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp311-cp311-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and python_full_version >= '3.11' and python_full_version < '3.12'"},
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and python_full_version >= '3.13' and python_full_version < '3.14'"},
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl", marker = "sys_platform == 'linux' and python_full_version >= '3.11' and python_full_version < '3.12'"},
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl", marker = "sys_platform == 'linux' and python_full_version >= '3.13' and python_full_version < '3.14'"},
+  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-win_amd64.whl", marker = "sys_platform == 'win32'"},
+  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin'"},
+  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl", marker = "sys_platform == 'linux'"},
 ]
 
 # =============================================================================
@@ -254,8 +250,8 @@ exclude = [
 line-length = 120
 # Include source directories
 src = ["src/addons", "tests"]
-# Target Python version (matches Blender 4.5+)
-target-version = "py311"
+# Target Python version (matches Blender 5.2 LTS and 5.3)
+target-version = "py313"
 
 [tool.ruff.format]
 docstring-code-format = true
@@ -399,12 +395,7 @@ staticmethod-decorators = ["staticmethod"]
 # =============================================================================
 [tool.uv]
 override-dependencies = [
-  # Pin numpy per Python version: bpy pins numpy<2.0 but numpy 1.x has no
-  # pre-built wheels for Python 3.13, causing source builds that hang on
-  # Windows CI. bpy 5.1 works fine with numpy 2.x at runtime (Blender 5.1
-  # bundles it internally).
-  "numpy==1.26.4; python_version == '3.11'",
-  "numpy==2.3.4; python_version == '3.13'",
+  "numpy==2.3.4",
 ]
 
 [tool.ruff.lint.pylint]
@@ -419,15 +410,14 @@ max-statements = 60
 [dependency-groups]
 dev = [
   "debugpy>=1.8.13",
-  "bpy>=4.5.1,<5.2; python_version < '3.13'",
-  "bpy>=5.2; python_version >= '3.13'",
+  "bpy>=5.2,<5.4",
   "pytest>=8.3.3",
   "pytest-dotenv>=0.5.2",
   "pytest-cov>=6.0.0",
   "pytest-html>=4.1.1",
   "genbadge[all]>=1.1.2",
   "mkdocs>=1.6.1",
-  "poly-hammer-utils>=0.4.4",
+  "poly-hammer-utils>=0.4.7",
   "pyufbx",
   "ruff>=0.8.0",
   "pre-commit>=4.0.0",

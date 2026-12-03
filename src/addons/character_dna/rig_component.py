@@ -4,6 +4,7 @@ Component identity scopes SDK indices and caches. Editor selection never changes
 which component a runtime binding evaluates.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -363,10 +364,12 @@ class RigComponent:
 
     @property
     def animated_map_plan(self) -> list[tuple[int, str]]:
-        reader = self.dna_reader
+        return self._animated_map_plan(self.dna_reader, self.texture_masks_node)
+
+    @staticmethod
+    def _animated_map_plan(reader: Any, node: bpy.types.Node | None) -> list[tuple[int, str]]:
         if reader is None:
             return []
-        node = self.texture_masks_node
         plan = []
         for index in range(reader.getAnimatedMapCount()):
             name = str(reader.getAnimatedMapName(index))
@@ -380,6 +383,22 @@ class RigComponent:
                 name = f"{parts[1].lower().replace('cm', 'wm')}.{region}_msk"
             plan.append((index, name))
         return plan
+
+    def mask_inputs(self, reader: Any) -> Iterator[tuple[int, bpy.types.NodeSocket]]:
+        """Resolve each scalar group input once, in the assigned component material."""
+        material = getattr(self.instance, f"{self.kind}_material")
+        if not material or not material.node_tree or not reader or not reader.getAnimatedMapCount():
+            return
+        for node in material.node_tree.nodes:
+            if node.type != "GROUP":
+                continue
+            # CM and WM channels can address the same slider. As in the original
+            # binding plan, the last DNA channel for that input supplies its value.
+            channels = {name: index for index, name in self._animated_map_plan(reader, node)}
+            for name, index in channels.items():
+                socket = node.inputs.get(name)
+                if socket is not None and socket.type == "VALUE":
+                    yield index, socket
 
     def update_texture_masks(self, *, state: Any = None) -> list:
         node = self.texture_masks_node

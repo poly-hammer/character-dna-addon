@@ -10,8 +10,8 @@ if TYPE_CHECKING:
 bl_info = {
     "name": "Character DNA",
     "author": "Poly Hammer",
-    "version": (0, 15, 1),
-    "blender": (4, 5, 0),
+    "version": (0, 15, 5),
+    "blender": (5, 2, 0),
     "location": "File > Import > MetaHuman DNA",
     "description": (
         "Imports MetaHuman head and body components from a their DNA files, "

@@ -37,6 +37,7 @@ classes = [
     operators.GenerateMaterial,
     operators.DuplicateRigInstance,
     operators.AddHeadTextureLogicNode,
+    operators.UpgradeHeadTextureLogic,
     operators.ReportError,
     operators.ReportErrorWithFix,
     operators.UILIST_RIG_INSTANCE_OT_entry_move,
@@ -77,7 +78,6 @@ app_handlers = {
     "render_init": bpy.app.handlers.persistent(utilities.pre_render),
     "render_complete": bpy.app.handlers.persistent(utilities.post_render),
     "render_cancel": bpy.app.handlers.persistent(utilities.post_render),
-    "save_post": bpy.app.handlers.persistent(utilities.post_save),
 }
 
 

@@ -55,6 +55,8 @@ def test_shape_commit_and_revert_preserve_bindings(character, mode):
     for commit in (True, False, True):
         assert engine.preview_shape(instance, 0, 0.75)
         bpy.context.view_layer.update()
+        assert engine.preview_shape(instance, 1, 0.35)
+        bpy.context.view_layer.update()
         editor.enter(bpy.context)
         assert retention.retained(instance)
         assert not engine.active(instance)
@@ -74,7 +76,9 @@ def test_shape_commit_and_revert_preserve_bindings(character, mode):
         assert not engine.binding_issues(instance)
         assert all(not curve.mute for _owner, curve, _muted in retention._curves(engine.carriers(instance)))
         assert not any(carrier.get("authoring_paused") for carrier in engine.carriers(instance))
-        assert not any(carrier.get("preview") for carrier in engine.carriers(instance))
+        preview = engine.visible_preview(instance, "head", bpy.context.evaluated_depsgraph_get())
+        assert preview["shape_overrides"] == pytest.approx({0: 0.75, 1: 0.35})
+    bpy.context.scene.frame_set(bpy.context.scene.frame_current + 1)
     graph = bpy.context.evaluated_depsgraph_get()
     reused = {
         carrier["component"]: tuple(carrier.evaluated_get(graph)["outputs"]) for carrier in engine.carriers(instance)
@@ -148,6 +152,7 @@ def test_failed_document_commit_can_revert_without_losing_bindings(character, mo
     before = identities(instance)
     path = Path(instance["combined_dna_path"])
     original = path.read_bytes()
+    assert engine.preview_shape(instance, 0, 0.42)
     editor.enter(bpy.context)
     bpy.ops.object.mode_set(mode="OBJECT")
     obj = scene_merge.proxy_for(instance)
@@ -168,6 +173,9 @@ def test_failed_document_commit_can_revert_without_losing_bindings(character, mo
     editor.revert(bpy.context)
     assert identities(instance) == before
     assert engine.active(instance)
+    assert engine.visible_preview(instance, "head", bpy.context.evaluated_depsgraph_get())[
+        "shape_overrides"
+    ] == pytest.approx({0: 0.42})
 
 
 def test_retention_preserves_existing_driver_mutes(character):
@@ -182,6 +190,56 @@ def test_retention_preserves_existing_driver_mutes(character):
     controller.resume(instance, active)
     assert curve.mute
     assert identities(instance) == before
+
+
+@pytest.mark.parametrize("finish", ["commit", "revert"])
+@pytest.mark.parametrize("isolated", [True, False])
+def test_shape_edit_restores_corrective_preview(character, finish, isolated):
+    editor = prepare(character, "separate")
+    character.shape_key_editor.edit_isolated_dependency_chain = isolated
+    viewer = character.behavior_viewer
+    index = viewer.target_pose.find("EfaceScrunch_Eblink_tgt")
+    assert index >= 0
+    viewer.activate_on_click = True
+    viewer.target_pose_active_index = index
+    bpy.context.view_layer.update()
+    head = character.component("head")
+    raw = list(head.state.getRawControlValues())
+    assert all(raw[int(i)] == 1.0 for i in viewer.target_pose[index].base_control_indices.split(","))
+    bone = "FACIAL_L_EyelidUpperB1"
+
+    def eyelid():
+        evaluated = head.rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        return tuple(v for row in evaluated.pose.bones[bone].matrix for v in row)
+
+    before = eyelid()
+    editor.enter(bpy.context)
+    getattr(editor, finish)(bpy.context)
+    controller.reconcile()
+    assert viewer.target_pose_active_index == index
+    assert head.state.getRawControlValues() == pytest.approx(raw)
+    assert eyelid() == pytest.approx(before, abs=2e-5)
+
+
+def test_shape_edit_preserves_disabled_evaluation_and_manual_weights(character):
+    editor = prepare(character, "separate")
+    character.auto_evaluate_head = False
+    reader = character.head_dna_reader
+    raw_index = next(
+        i for i in range(reader.getRawControlCount()) if reader.getRawControlName(i) == "CTRL_expressions.jawOpen"
+    )
+    character.head_instance.setRawControl(raw_index, 0.37)
+    key = character.head_mesh.data.shape_keys.key_blocks[1]
+    key.value = 0.43
+    editor.enter(bpy.context)
+    character.head_instance.setRawControl(raw_index, 0.9)
+    character.evaluate_texture_masks = False
+    key.value = 1.0
+    editor.revert(bpy.context)
+    assert not character.auto_evaluate_head
+    assert character.evaluate_texture_masks
+    assert key.value == pytest.approx(0.43)
+    assert character.head_instance.getRawControl(raw_index) == pytest.approx(0.37)
 
 
 @pytest.mark.parametrize("mode", ["scene", "combined"])

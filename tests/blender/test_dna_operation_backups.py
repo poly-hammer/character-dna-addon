@@ -63,6 +63,61 @@ def entries(instance):
     }
 
 
+def test_saving_blend_file_leaves_dna_history_untouched(character, tmp_path, monkeypatch):
+    configure_backups(monkeypatch, tmp_path)
+    assert bpy.ops.character_dna.create_manual_backup(description="Before editing") == {"FINISHED"}
+    history = backups.get_backup_folder(character)
+    manual_id = character.backup_manager.dna_backup_list[0].backup_id
+
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(tmp_path / "scene.blend")) == {"FINISHED"}
+    assert bpy.ops.wm.save_mainfile() == {"FINISHED"}
+
+    assert [folder.name for folder in history.iterdir()] == [manual_id]
+    assert [entry.backup_id for entry in character.backup_manager.dna_backup_list] == [manual_id]
+
+
+def test_legacy_save_backups_survive_cleanup_and_load_as_manual(character, tmp_path, monkeypatch):
+    configure_backups(monkeypatch, tmp_path)
+    history = backups.get_backup_folder(character)
+    backup_list = character.backup_manager.dna_backup_list
+    expected_descriptions = {}
+    for label, description in (
+        ("Blender File Saved", "Blender File Saved"),
+        ("Pre Blend File Save", "Before revisions"),
+        ("Post Blend File Save", "Post Blend File Save"),
+    ):
+        backup_id = backups.create_backup(character, backups.BackupType.MANUAL)
+        assert backup_id is not None
+        metadata_path = history / backup_id / "metadata.json"
+        metadata = json.loads(metadata_path.read_text())
+        metadata.update(backup_type=label, description=description)
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        expected_descriptions[backup_id] = "Manual Backup" if description == label else description
+        backup_list[-1].backup_type = label
+        backup_list[-1].description = description
+
+    # One entry must be rediscovered from disk. The others are cached in the scene.
+    backup_list.remove(0)
+    scene_file = tmp_path / "legacy.blend"
+    assert bpy.ops.wm.save_as_mainfile(filepath=str(scene_file)) == {"FINISHED"}
+    assert bpy.ops.wm.open_mainfile(filepath=str(scene_file)) == {"FINISHED"}
+    character = bpy.context.scene.character_dna.rig_instance_list[0]
+    backup_list = character.backup_manager.dna_backup_list
+    assert len(backup_list) >= 2
+    assert all(entry.type_label == "Manual Backup" for entry in backup_list)
+    assert all(entry.description_label == expected_descriptions[entry.backup_id] for entry in backup_list)
+
+    monkeypatch.setattr(backups, "get_max_backups", lambda: 1)
+    newest = backups.create_backup(character, backups.BackupType.POST_SHAPE_KEY_EDITOR_COMMIT)
+    assert newest is not None
+    backups.sync_backup_list_with_disk(character)
+    assert {folder.name for folder in history.iterdir()} == {*expected_descriptions, newest}
+    assert {
+        entry.backup_id: entry.description_label for entry in backup_list if entry.type_label == "Manual Backup"
+    } == expected_descriptions
+    assert backups.restore_backup(character, next(iter(expected_descriptions)))
+
+
 def test_same_folder_overwrite_and_restore_both_document_modes(character, tmp_path, monkeypatch):
     configure_backups(monkeypatch, tmp_path)
     instance = character

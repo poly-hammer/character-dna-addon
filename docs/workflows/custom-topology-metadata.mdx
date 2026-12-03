@@ -5,7 +5,7 @@ description: Save and restore independent topology labels for a custom
 ---
 
 For a custom character, select **Output → Method → Overwrite**, then enter a
-**Topology Type**, for example `3D Scan Store`. Head and body have independent Topology Type fields.
+**Topology Type**, for example `3D Scan Store Full Body`. Head and body have independent Topology Type fields.
 Import restores those fields from the DNA. An empty field inherits the source
 DNA's type. Exporting custom DNA can be used for building custom templates in the Converter.
 
@@ -22,7 +22,7 @@ one-to-one correspondence within 1 mm in rest space.
 | Key | Value |
 | --- | --- |
 | `character_dna.topology.schema` | `1` |
-| `character_dna.topology.head.type` | Head type, for example `3D Scan Store` |
+| `character_dna.topology.head.type` | Head type, for example `3D Scan Store Head` |
 | `character_dna.topology.body.type` | Body type |
 | `character_dna.mesh_data.head` | Head payload manifest |
 | `character_dna.mesh_data.body` | Body payload manifest |

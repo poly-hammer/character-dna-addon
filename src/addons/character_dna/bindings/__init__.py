@@ -15,7 +15,7 @@ from ..exceptions import UnsupportedPlatformError
 BINDINGS_FOLDER = Path(__file__).parent
 arch = "arm64" if "arm" in platform.processor().lower() else "x64"
 os_name = {"win32": "windows", "linux": "linux", "darwin": "macos"}.get(sys.platform)
-if os_name is None or sys.version_info[:2] not in {(3, 11), (3, 13)}:
+if os_name is None or sys.version_info[:2] != (3, 13):
     raise UnsupportedPlatformError
 python_version = f"py{sys.version_info.major}{sys.version_info.minor}"
 combo_folder = BINDINGS_FOLDER / os_name / arch / python_version
