@@ -658,12 +658,16 @@ def install(instance: Any) -> None:  # noqa: PLR0912, PLR0915
         path = Path(bpy.path.abspath(getattr(instance, f"{component}_dna_file_path"))).resolve(strict=True)
         prepared_model = (model, info, path, _model_files[str(path), component == "body"].signature)
         plans = getattr(instance, f"{component}_bone_transform_plan")
+        scaled = None
         if component == "head":
             manager = instance.head_manager
             indices = set().union(
                 *(set(manager.getJointVariableAttributeIndices(lod)) for lod in range(info["lod_count"]))
             )
             plans = [item for item in plans if any(item[0] * 9 + axis in indices for axis in range(9))]
+            # A joint whose scale no LOD varies keeps its stored scale: its three scale drivers would publish only
+            # the neutral scale on every evaluation, and they were a third of the head's drivers.
+            scaled = {item[0] for item in plans if any(item[0] * 9 + 6 + axis in indices for axis in range(3))}
         targets = []
         initial = array("d")
         for output_index, item in enumerate(plans):
@@ -672,9 +676,10 @@ def install(instance: Any) -> None:  # noqa: PLR0912, PLR0915
                 raise ValueError(f"Native output bone must use XYZ rotation: {bone.name}")
             for offset, property_name in enumerate(("location", "rotation_euler", "scale")):
                 for axis in range(3):
-                    targets.append(
-                        Target(rig, bone.path_from_id(property_name), axis, output_index * 9 + offset * 3 + axis)
-                    )
+                    if property_name != "scale" or scaled is None or item[0] in scaled:
+                        targets.append(
+                            Target(rig, bone.path_from_id(property_name), axis, output_index * 9 + offset * 3 + axis)
+                        )
                     initial.append(getattr(bone, property_name)[axis])
         shapes_offset = len(initial)
         initial.extend([0.0] * sum(info["output_counts"][1:]))

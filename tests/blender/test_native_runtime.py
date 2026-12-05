@@ -197,6 +197,33 @@ def test_native_head_only(native_head):
     assert native_head.head_instance.getRawControl(channel) > 0.5
 
 
+def test_native_head_drives_only_the_scale_some_lod_varies(native_head):
+    """On Ada's whole head every output joint has location and rotation drivers, and scale drivers exactly where some
+    LOD varies its scale; a joint whose scale no LOD varies keeps its stored scale through a pose change."""
+    manager, reader, rig = native_head.head_manager, native_head.head_dna_reader, native_head.head_rig
+    indices = set().union(*(set(manager.getJointVariableAttributeIndices(lod)) for lod in range(reader.getLODCount())))
+    plans = [
+        item for item in native_head.head_bone_transform_plan if any(item[0] * 9 + axis in indices for axis in range(9))
+    ]
+    scaled = {item[1] for item in plans if any(item[0] * 9 + 6 + axis in indices for axis in range(3))}
+    carrier = next(found for found in engine.carriers(native_head) if found["component"] == "head")
+    assert [joint["name"] for joint in carrier["joints"]] == [item[1] for item in plans]
+    driven = {(curve.data_path, curve.array_index) for curve in rig.animation_data.drivers}
+    for item in plans:
+        bone = rig.pose.bones[item[1]]
+        for property_name in ("location", "rotation_euler"):
+            assert all((bone.path_from_id(property_name), axis) in driven for axis in range(3)), bone.name
+        assert all(((bone.path_from_id("scale"), axis) in driven) == (bone.name in scaled) for axis in range(3))
+    unscaled = [item[1] for item in plans if item[1] not in scaled]
+    assert scaled and unscaled
+    stored = {name: tuple(rig.pose.bones[name].scale) for name in unscaled}
+    native_head.face_board.pose.bones["CTRL_C_jaw"].location.y = 0.8
+    native_head.face_board.update_tag()
+    bpy.context.view_layer.update()
+    evaluated = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    assert {name: tuple(evaluated.pose.bones[name].scale) for name in unscaled} == stored
+
+
 @pytest.mark.parametrize("layout", ["legacy_carriers", "handler"])
 @pytest.mark.rig_profile(pose_bones=STATE_BONES)
 def test_reconcile_legacy_runtime_reports_warning(native_head, monkeypatch, caplog, layout):

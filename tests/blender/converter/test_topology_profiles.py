@@ -78,6 +78,19 @@ def test_sparse_position_map_preserves_holes(meshes):
         scene_to_dna(mesh, 9, [[1, 5, 3, 8]])
 
 
+def test_faces_match_up_to_a_rotation_and_name_the_first_changed_face(meshes):
+    points = [(i, 0, 0) for i in range(7)]
+    mesh = meshes("mixed", points, [[0, 1, 2], [2, 3, 4, 5], [5, 6, 0]])
+    assert scene_to_dna(mesh, 7, [[1, 2, 0], [4, 5, 2, 3], [5, 6, 0]]) == list(range(7))
+    for faces, index in (
+        ([[0, 2, 1], [2, 3, 4, 5], [5, 6, 0]], 0),
+        ([[0, 1, 2], [2, 3, 4, 5], [6, 5, 0]], 2),
+        ([[0, 1, 2], [2, 3, 4], [5, 6, 0, 1]], 1),
+    ):
+        with pytest.raises(ValueError, match=f"face topology at face {index}$"):
+            scene_to_dna(mesh, 7, faces)
+
+
 def test_native_weld_keeps_skin_weights_in_the_position_domain():
     def source(count, joints):
         return {
