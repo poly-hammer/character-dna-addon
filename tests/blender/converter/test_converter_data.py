@@ -192,15 +192,10 @@ def test_mapped_joint_names_is_component_independent() -> None:
 def test_report_unmapped_joints_logs_only_unmapped(caplog) -> None:
     """Every DNA joint without a mapping is reported once; mapped joints stay
     silent."""
-    mapped = bone_mapping.mapped_joint_names("head")
-    a_mapped_joint = next(iter(mapped))
-
     with caplog.at_level("ERROR", logger=core.logger.name):
-        core._report_unmapped_joints("head", [a_mapped_joint, "TOTALLY_FAKE_JOINT"])
+        core._report_unmapped_joints("head", ["head", "TOTALLY_FAKE_JOINT"])
 
-    messages = [record.getMessage() for record in caplog.records]
-    assert any("TOTALLY_FAKE_JOINT" in message for message in messages)
-    assert not any(a_mapped_joint in message for message in messages)
+    assert caplog.messages == ["No bone mapping for head joint 'TOTALLY_FAKE_JOINT'; it will not be fitted."]
 
 
 # ---------------------------------------------------------------------------
