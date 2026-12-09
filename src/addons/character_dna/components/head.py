@@ -33,6 +33,8 @@ class CharacterComponentHead(CharacterComponentBase):
         prefix_instance_name: bool = True,
         prefix_component_name: bool = True,
         clip: "FbxAnimationClip | None" = None,
+        *,
+        replace_face_board_action: bool = True,
     ):
         file_path = Path(file_path)
 
@@ -49,6 +51,7 @@ class CharacterComponentHead(CharacterComponentBase):
                     prefix_instance_name=prefix_instance_name,
                     prefix_component_name=prefix_component_name,
                     clip=clip,
+                    replace=replace_face_board_action,
                 )
         elif self.head_rig_object:
             utilities.import_action_from_fbx(

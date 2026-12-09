@@ -31,8 +31,13 @@ def fingerprint(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def is_document(path: Path) -> bool:
+def reader_is_document(reader: Any) -> bool:
     from .metadata import PREFIX
+
+    return any(reader.getMetaDataKey(index) == PREFIX for index in range(reader.getMetaDataCount()))
+
+
+def is_document(path: Path) -> bool:
     from .misc import get_dna_reader, release_dna_handle
 
     with Path(path).open("rb") as stream:
@@ -41,7 +46,7 @@ def is_document(path: Path) -> bool:
         return False
     reader = get_dna_reader(path, data_layer="Descriptor")
     try:
-        return any(reader.getMetaDataKey(index) == PREFIX for index in range(reader.getMetaDataCount()))
+        return reader_is_document(reader)
     finally:
         release_dna_handle(reader)
 
@@ -61,6 +66,11 @@ def _payload(path: Path) -> dict:
         return payload
     finally:
         release_dna_handle(reader)
+
+
+def document_name(path: Path) -> str:
+    """Read the name used by import without projecting component meshes."""
+    return _payload(path)["manifest"]["name"]
 
 
 def read_document(path: Path) -> tuple[dict, dict[str, bytes]]:

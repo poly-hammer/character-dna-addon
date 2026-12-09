@@ -171,9 +171,9 @@ def get_dna_writer(file_path: Path, file_format: FileFormat = "binary") -> Canon
     return CanonicalDNAWriter(file_path, file_format.lower())
 
 
-def get_dna_component_type(file_path: Path) -> ComponentType | None:
+def reader_component_type(dna_reader: "dna.BinaryStreamReader") -> ComponentType | None:
     """
-    Determine the DNA component type based on the mesh names in the DNA file.
+    Determine the DNA component type from a Definition reader.
 
     Mesh names are the strongest signal, but some DNA files (for example clothing
     or custom body assets) do not include "head" or "body" in their mesh names. In
@@ -181,24 +181,27 @@ def get_dna_component_type(file_path: Path) -> ComponentType | None:
     (``FACIAL_*``) while body DNA files are skinned to the body skeleton only.
     """
     component_type = None
-    dna_reader = get_dna_reader(file_path=file_path, file_format="binary", data_layer="Definition")
-    if dna_reader:
-        for index in range(dna_reader.getMeshCount()):
-            mesh_name = dna_reader.getMeshName(index)
-            if "head" in mesh_name.lower():
-                component_type = "head"
-            elif "body" in mesh_name.lower():
-                component_type = "body"
+    for index in range(dna_reader.getMeshCount()):
+        mesh_name = dna_reader.getMeshName(index)
+        if "head" in mesh_name.lower():
+            component_type = "head"
+        elif "body" in mesh_name.lower():
+            component_type = "body"
 
-        # Fall back to joint names when the mesh names are inconclusive.
-        if component_type is None and dna_reader.getJointCount() > 0:
-            has_facial_joint = any(
-                "facial" in dna_reader.getJointName(index).lower() for index in range(dna_reader.getJointCount())
-            )
-            component_type = "head" if has_facial_joint else "body"
-
-        release_dna_handle(dna_reader)
+    if component_type is None and dna_reader.getJointCount() > 0:
+        has_facial_joint = any(
+            "facial" in dna_reader.getJointName(index).lower() for index in range(dna_reader.getJointCount())
+        )
+        component_type = "head" if has_facial_joint else "body"
     return component_type
+
+
+def get_dna_component_type(file_path: Path) -> ComponentType | None:
+    reader = get_dna_reader(file_path=file_path, file_format="binary", data_layer="Definition")
+    try:
+        return reader_component_type(reader) if reader else None
+    finally:
+        release_dna_handle(reader)
 
 
 @exclude_rig_instance_evaluation

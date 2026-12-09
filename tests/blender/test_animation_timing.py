@@ -1,5 +1,6 @@
 """Fractional FBX times survive import; rounding changes times, not sample values."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import bpy
@@ -54,6 +55,30 @@ def source_clip():
         take_name="Fractional source",
         sample_times=frames / 30.0,
     )
+
+
+def test_targeted_face_board_preserves_axis_angle_controls(timing_rig):
+    bone = timing_rig.pose.bones["CTRL_C_jaw"]
+    bone.rotation_mode = "AXIS_ANGLE"
+    clip = source_clip()
+    angles = np.linspace(0.0, np.pi, len(clip.sample_times))
+    rotations = np.zeros((len(angles), 1, 4))
+    rotations[:, 0, 0] = np.cos(angles / 2)
+    rotations[:, 0, 3] = np.sin(angles / 2)
+    action = import_face_board_action_from_fbx(
+        SimpleNamespace(name="Timing"),
+        "timing.fbx",
+        timing_rig,
+        clip=replace(clip, rotations=rotations),
+        replace=False,
+    )
+    assert bone.rotation_mode == "AXIS_ANGLE"
+    curves = get_channel_container(action, timing_rig).fcurves
+    path = bone.path_from_id("rotation_axis_angle")
+    angle_keys = curves.find(path, index=0).keyframe_points
+    np.testing.assert_allclose([key.co.y for key in angle_keys], angles, atol=1e-6)
+    for point in (0, -1):
+        assert [curves.find(path, index=i).keyframe_points[point].co.y for i in (1, 2, 3)] == [0.0, 0.0, 1.0]
 
 
 @pytest.mark.parametrize("face_board", [False, True], ids=["skeleton", "face_board"])

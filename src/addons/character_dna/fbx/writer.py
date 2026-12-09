@@ -194,6 +194,8 @@ def _write_rotation(
     pose_bone: bpy.types.PoseBone,
     rotations: np.ndarray,
     frames: np.ndarray,
+    *,
+    preserve_rotation_mode: bool = False,
 ) -> None:
     """Write a rotation track in whatever rotation mode the pose bone uses.
 
@@ -202,6 +204,7 @@ def _write_rotation(
         pose_bone: The pose bone being animated.
         rotations: ``(F, 4)`` w-first basis quaternions.
         frames: ``(F,)`` frame numbers.
+        preserve_rotation_mode: Write axis-angle channels for an existing axis-angle control.
     """
     data_path = f'pose.bones["{pose_bone.name}"]'
     mode = pose_bone.rotation_mode
@@ -214,6 +217,20 @@ def _write_rotation(
         return
 
     if mode == "AXIS_ANGLE":
+        if preserve_rotation_mode:
+            vectors = rotations[:, 1:]
+            lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
+            # Use an adjacent animated axis at identity so interpolation into the
+            # first rotation doesn't temporarily tilt the control around another axis.
+            axes = np.tile([0.0, 1.0, 0.0], (len(rotations), 1))
+            nonzero = np.flatnonzero(lengths[:, 0] > _ZERO_TOLERANCE)
+            if nonzero.size:
+                preceding = np.searchsorted(nonzero, np.arange(len(axes)), side="right") - 1
+                adjacent = nonzero[np.maximum(preceding, 0)]
+                axes = vectors[adjacent] / lengths[adjacent]
+            angles = 2 * np.arctan2(lengths[:, 0], rotations[:, 0])
+            write_bulk_fcurves(container, f"{data_path}.rotation_axis_angle", np.column_stack((angles, axes)), frames)
+            return
         pose_bone.rotation_mode = "QUATERNION"
     write_bulk_fcurves(container, f"{data_path}.rotation_quaternion", rotations.astype(np.float32), frames)
 
@@ -343,6 +360,7 @@ def write_face_board_animation(
     *,
     frame_rate: float | None = None,
     round_sub_frames: bool = False,
+    preserve_rotation_mode: bool = False,
 ) -> list[str]:
     """Write a face board clip onto the face board armature's control bones.
 
@@ -357,6 +375,7 @@ def write_face_board_animation(
         exclude_bones: Control names that must not be animated.
         frame_rate: Destination frame rate, or ``None`` for source frame numbers.
         round_sub_frames: Round destination times to whole frames before writing.
+        preserve_rotation_mode: Preserve the face board's existing control rotation modes.
 
     Returns:
         The names of the controls that were written.
@@ -392,7 +411,9 @@ def write_face_board_animation(
         rest_rotation = clip.rest_rotations[node_index]
         basis_rotations = _basis_rotations(rest_rotation, clip.rotations[:, node_index])
         if not _is_effectively_zero(basis_rotations[:, 1:]):
-            _write_rotation(container, pose_bone, basis_rotations, frames)
+            _write_rotation(
+                container, pose_bone, basis_rotations, frames, preserve_rotation_mode=preserve_rotation_mode
+            )
 
         written.append(name)
 

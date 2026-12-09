@@ -11,8 +11,9 @@ from pathlib import Path
 import bpy
 
 # local imports
-from . import constants, utilities
+from . import constants, control_rig_integration, utilities
 from .components import CharacterComponentBody, CharacterComponentHead, get_meta_human_component
+from .components.base import import_instance_name
 from .constants import (
     HEAD_TEXTURE_LOGIC_NODE_LABEL,
     HEAD_TEXTURE_LOGIC_NODE_NAME,
@@ -419,41 +420,81 @@ class ImportFaceBoardAnimation(ImportAnimationBase, importer.ImportAnimation):
     bl_idname = f"{ToolInfo.NAME}.import_face_board_animation"
     bl_label = "Import"
     import_operator_id = "import_face_board_animation"
+    target_instance: bpy.props.StringProperty(options={"HIDDEN", "SKIP_SAVE"})  # pyright: ignore[reportInvalidTypeForm]
+    target_face_board_uid: bpy.props.StringProperty(  # pyright: ignore[reportInvalidTypeForm]
+        options={"HIDDEN", "SKIP_SAVE"},
+        description="Expected face board object session UID for a targeted import",
+    )
 
     @property
     def settings_title(self) -> str:
         return "Face Board Animation Import Settings:"
 
+    def _target_head(self, context: "Context") -> CharacterComponentHead:
+        """Resolve the caller's exact instance and editable board without changing the UI selection."""
+        properties = utilities.get_addon_scene_properties(context)
+        instance = properties.rig_instance_list.get(self.target_instance) if properties else None
+        if not instance:
+            raise ValueError("The selected rig instance is unavailable.")
+        board = instance.face_board
+        if (
+            not board
+            or board.type != "ARMATURE"
+            or str(board.session_uid) != self.target_face_board_uid
+            or not context.scene
+            or context.scene.objects.get(board.name) != board
+        ):
+            raise ValueError("The selected rig instance's face board is missing or has changed.")
+        if callbacks.is_face_board_readonly(instance) or not board.is_editable:
+            raise ValueError("The selected face board is read-only.")
+        return CharacterComponentHead(rig_instance=instance)
+
     def execute(self, context: "Context") -> set[str]:
         file_path = Path(bpy.path.abspath(self.filepath))  # type: ignore[attr-defined]
         logger.info(f"Importing animation {file_path}")
-        head = utilities.get_active_head()
-        if not head:
-            self.report({"ERROR"}, "No active head found")
-            return {"CANCELLED"}
-
-        if not head.face_board_object:
-            self.report({"ERROR"}, "No face board object found for the active head")
+        targeted = self.properties.is_property_set("target_instance") or self.properties.is_property_set(
+            "target_face_board_uid"
+        )
+        try:
+            head = self._target_head(context) if targeted else utilities.get_active_head()
+            if not head:
+                raise ValueError("No active head found")
+            board = head.face_board_object
+            if not board:
+                raise ValueError("No face board object found for the active head")
+            if targeted and file_path.suffix.lower() != ".fbx":
+                raise ValueError("Targeted face board imports require an FBX file.")
+        except ValueError as error:
+            self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
 
         clip = self.load_clip(file_path)
         if clip is None:
             return {"CANCELLED"}
 
-        report = utilities.validate_animation_clip(clip, head.face_board_object, "face board", is_face_board=True)
+        report = utilities.validate_animation_clip(clip, board, "face board", is_face_board=True)
+        if targeted and not report.is_valid:
+            self.report({"ERROR"}, report.summary())
+            return {"CANCELLED"}
         if not self.confirm_or_cancel(report, file_path, "face board"):
             return {"CANCELLED"}
 
-        head.import_action(
-            file_path,
-            is_face_board=True,
-            round_sub_frames=self.round_sub_frames,
-            match_frame_rate=self.match_frame_rate,
-            prefix_instance_name=self.prefix_instance_name,
-            prefix_component_name=self.prefix_component_name,
-            clip=clip,
-        )
-        utilities.switch_to_pose_mode(head.face_board_object)
+        try:
+            head.import_action(
+                file_path,
+                is_face_board=True,
+                round_sub_frames=self.round_sub_frames,
+                match_frame_rate=self.match_frame_rate,
+                prefix_instance_name=self.prefix_instance_name,
+                prefix_component_name=self.prefix_component_name,
+                clip=clip,
+                replace_face_board_action=not targeted,
+            )
+        except (ValueError, RuntimeError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        if not targeted:
+            utilities.switch_to_pose_mode(board)
         self.report({"INFO"}, f"Imported face board animation from {file_path}")
         return {"FINISHED"}
 
@@ -851,6 +892,20 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
     bl_label = "Import DNA"
     filename_ext = ".dna"
 
+    build_control_rig: bpy.props.BoolProperty(
+        name="Build Control Rig",
+        description="Generate and bind a control rig for the imported body",
+        default=False,
+        options={"SKIP_SAVE"},
+    )  # pyright: ignore[reportInvalidTypeForm]
+
+    control_rig_type: bpy.props.EnumProperty(
+        name="Rig Type",
+        description="Rig builder to use for this character",
+        items=control_rig_integration.rig_type_items,
+        options={"SKIP_SAVE"},
+    )  # pyright: ignore[reportInvalidTypeForm]
+
     import_template_data: bpy.props.BoolProperty(
         default=False,
         options={"HIDDEN", "SKIP_SAVE"},
@@ -863,15 +918,57 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         subtype="FILE_PATH",
     )  # pyright: ignore[reportInvalidTypeForm]
 
+    def _build_control_rig(self, context: "Context", instance: "RigInstance", body_imported: bool) -> None:
+        api = control_rig_integration.get_api(context)
+        if api is None:
+            return
+        if not body_imported:
+            self.report({"WARNING"}, "DNA imported. A body mesh and armature are required to build a control rig.")
+            return
+        framework = self.control_rig_type
+        try:
+            warning = api.build_import_control_rig(context, instance, framework)
+        except (ValueError, RuntimeError) as error:
+            self.report(
+                {"WARNING"}, f'DNA imported. Could not build the {framework} control rig for "{instance.name}": {error}'
+            )
+        else:
+            if warning:
+                self.report({"WARNING"}, warning)
+
+    def _bound_import_target(self, context: "Context", path: Path, combined: bool) -> str | None:
+        instances = utilities.get_addon_scene_properties(context).rig_instance_list
+        if not any(instance.control_rig for instance in instances) or control_rig_integration.get_api(context) is None:
+            return None
+        if combined:
+            from .dna_io.document import document_name
+
+            name = import_instance_name(path, document_name(path))
+        else:
+            name = import_instance_name(path)
+        target = instances.get(name)
+        if target is None or target.control_rig is None:
+            return None
+        if not combined:
+            from .dna_io.misc import get_dna_component_type
+
+            if not importer.imports_body(
+                get_dna_component_type(path), self.properties.include_body, path.with_name("body.dna").is_file()
+            ):
+                return None
+        return name
+
     def execute(self, context: "Context") -> set[str]:
         window_manager_properties = utilities.get_addon_window_manager_properties(context)
 
         file_path = Path(bpy.path.abspath(self.filepath))
-        if not file_path.exists():
-            self.report({"ERROR"}, f"File not found: {file_path}")
-            return {"CANCELLED"}
         if not file_path.is_file():
-            self.report({"ERROR"}, f'"{file_path}" is a folder. Please select a DNA file.')
+            message = (
+                f'"{file_path}" is a folder. Please select a DNA file.'
+                if file_path.exists()
+                else f"File not found: {file_path}"
+            )
+            self.report({"ERROR"}, message)
             return {"CANCELLED"}
         if file_path.suffix.lower() != ".dna":
             self.report({"ERROR"}, f'The file "{file_path}" is not a DNA file')
@@ -884,14 +981,22 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
 
         combined_path = file_path if is_document(file_path) else None
         document_name = None
-        if combined_path:
-            try:
+        request_rig = self.build_control_rig and self.properties.import_mesh and self.properties.import_bones
+        try:
+            if request_rig and (name := self._bound_import_target(context, file_path, combined_path is not None)):
+                self.report(
+                    {"WARNING"},
+                    f'Import cancelled. "{name}" already has a control rig. Remove it first, or turn off '
+                    "Build Control Rig to perform a normal DNA reimport.",
+                )
+                return {"CANCELLED"}
+            if combined_path:
                 manifest, partitions = materialize(combined_path)
                 file_path = partitions["head"]
                 document_name = manifest["name"]
-            except (ValueError, RuntimeError, OSError) as error:
-                self.report({"ERROR"}, str(error))
-                return {"CANCELLED"}
+        except (ValueError, RuntimeError, OSError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
 
         # we don't want to evaluate the dependency graph while importing the DNA
         window_manager_properties.evaluate_dependency_graph = False
@@ -902,11 +1007,11 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         )
         # if the component is a head, we import the body first if the user has selected the option
         body_file = file_path.parent / "body.dna"
-        if (
-            (self.properties.include_body or combined_path)
-            and component.component_type == "head"
-            and body_file.exists()
-        ):
+        kind = "combined" if combined_path else component.component_type
+        has_body_file = body_file.is_file()
+        includes_body = importer.imports_body(kind, self.properties.include_body, has_body_file)
+        body_component = component if component.component_type == "body" else None
+        if includes_body and component.component_type == "head" and has_body_file:
             body_component = get_meta_human_component(
                 file_path=body_file,
                 properties=self.properties,  # type: ignore[arg-type]
@@ -927,6 +1032,15 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
             return {"CANCELLED"}
         self.report({"INFO"}, message)
 
+        build_requested = includes_body and request_rig
+        # A reimport can reuse an instance with existing meshes. Verify the body
+        # produced by this import before document finalization remaps its mesh.
+        body_imported = False
+        if build_requested and body_component is not None and body_component.component_type == "body":
+            mesh = body_component.rig_instance.body_mesh
+            rig = body_component.dna_importer.rig_object
+            body_imported = bool(rig and rig.data.bones and mesh and mesh.parent == rig and mesh.data.vertices)
+
         # populate the output items based on what was imported
         from .dna_io.document import finish_import
 
@@ -941,6 +1055,8 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         window_manager_properties.evaluate_dependency_graph = True
         ops = utilities.get_addon_ops_module()
         ops.force_evaluate()
+        if build_requested:
+            self._build_control_rig(context, component.rig_instance, body_imported)
         ops.metrics_collection_consent("INVOKE_DEFAULT")
 
         return {"FINISHED"}

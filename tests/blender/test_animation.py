@@ -86,6 +86,98 @@ def test_body_animation_onto_face_board_is_rejected(load_full_dna_for_animation)
     assert action_after == action_before
 
 
+def test_targeted_face_board_import_keeps_existing_actions_and_selection(load_full_dna_for_animation):
+    target = get_active_rig_instance()
+    board = target.face_board
+    file_path = TEST_ANIMATION_FOLDER / "head" / "MHC_FaceBoardROM.fbx"
+    artist_action = bpy.data.actions.new(f"{target.name}_face_board_{file_path.stem}")
+    board.animation_data_create().action = artist_action
+    properties = bpy.context.scene.character_dna
+    other = properties.rig_instance_list.add()
+    other["name"] = "Other"
+    other_board = board.copy()
+    bpy.context.scene.collection.objects.link(other_board)
+    other.face_board = other_board
+    properties.rig_instance_list_active_index = len(properties.rig_instance_list) - 1
+    selected = set(bpy.context.selected_objects)
+    active, mode = bpy.context.active_object, bpy.context.mode
+    options = {
+        "target_instance": target.name,
+        "target_face_board_uid": str(board.session_uid),
+        "filepath": str(file_path),
+    }
+    result = bpy.ops.character_dna.import_face_board_animation("EXEC_DEFAULT", **options)
+    assert result == {"FINISHED"}
+    first_action = board.animation_data.action
+    assert first_action != artist_action
+    assert board.animation_data.action_slot == first_action.slots[0]
+    assert bpy.ops.character_dna.import_face_board_animation("EXEC_DEFAULT", **options) == {"FINISHED"}
+    second_action = board.animation_data.action
+    assert second_action not in (artist_action, first_action)
+    assert board.animation_data.action_slot == second_action.slots[0]
+    assert bpy.data.actions.get(first_action.name) == first_action
+    assert other_board.animation_data.action == artist_action
+    assert get_active_rig_instance() == other
+    assert set(bpy.context.selected_objects) == selected
+    assert (bpy.context.active_object, bpy.context.mode) == (active, mode)
+
+
+def test_targeted_face_board_import_rejects_stale_target_and_wrong_fbx(load_full_dna_for_animation):
+    instance = get_active_rig_instance()
+    board = instance.face_board
+    original = board.animation_data.action if board.animation_data else None
+    previous_actions = set(bpy.data.actions)
+    options = {"target_instance": instance.name, "filepath": str(TEST_ANIMATION_FOLDER / "body" / "MHC_BodyROM.fbx")}
+    with pytest.raises(RuntimeError, match="require an FBX file"):
+        bpy.ops.character_dna.import_face_board_animation(
+            target_instance=instance.name, target_face_board_uid=str(board.session_uid), filepath="wrong.wav"
+        )
+    with pytest.raises(RuntimeError, match="missing or has changed"):
+        bpy.ops.character_dna.import_face_board_animation(target_face_board_uid="stale", **options)
+    with pytest.raises(RuntimeError, match="face board"):
+        bpy.ops.character_dna.import_face_board_animation(
+            target_face_board_uid=str(board.session_uid), ignore_validation=True, **options
+        )
+    instance["reference_mode"] = "LINK"
+    with pytest.raises(RuntimeError, match="read-only"):
+        bpy.ops.character_dna.import_face_board_animation(target_face_board_uid=str(board.session_uid), **options)
+    assert (board.animation_data.action if board.animation_data else None) == original
+    assert set(bpy.data.actions) == previous_actions
+
+
+def test_targeted_face_board_import_restores_slot_on_failure(load_full_dna_for_animation, monkeypatch):
+    from character_dna.utilities import action as action_utils
+
+    instance = get_active_rig_instance()
+    board = instance.face_board
+    original = bpy.data.actions.new("Artist action")
+    original.slots.new("OBJECT", "Other object")
+    slot = original.slots.new("OBJECT", board.name)
+    data = board.animation_data_create()
+    data.action = original
+    if data.action_slot != slot:
+        data.action_slot = slot
+    previous_actions = set(bpy.data.actions)
+    assign = action_utils.assign_action
+
+    def interrupted(owner, action):
+        assign(owner, action)
+        raise RuntimeError("Interrupted assignment")
+
+    monkeypatch.setattr(action_utils, "assign_action", interrupted)
+    wm = bpy.context.window_manager.character_dna
+    evaluating = wm.evaluate_dependency_graph
+    with pytest.raises(RuntimeError, match="Interrupted assignment"):
+        bpy.ops.character_dna.import_face_board_animation(
+            target_instance=instance.name,
+            target_face_board_uid=str(board.session_uid),
+            filepath=str(TEST_ANIMATION_FOLDER / "head" / "MHC_FaceBoardROM.fbx"),
+        )
+    assert (data.action, data.action_slot) == (original, slot)
+    assert set(bpy.data.actions) == previous_actions
+    assert wm.evaluate_dependency_graph == evaluating
+
+
 def test_face_board_animation_onto_body_is_rejected(load_full_dna_for_animation):
     instance = get_active_rig_instance()
     file_path = TEST_ANIMATION_FOLDER / "head" / "MHC_FaceBoardROM.fbx"

@@ -9,10 +9,11 @@ import bpy
 from bpy_extras.io_utils import ImportHelper  # type: ignore
 
 # local imports
-from .. import utilities
+from .. import control_rig_integration, utilities
 from ..constants import NUMBER_OF_HEAD_LODS, ToolInfo
 from ..dna_io import get_dna_reader, release_dna_handle
-from ..dna_io.misc import get_mesh_lods
+from ..dna_io.document import reader_is_document
+from ..dna_io.misc import get_mesh_lods, reader_component_type
 from ..typing import *  # noqa: F403
 
 
@@ -33,12 +34,28 @@ def get_import_dna_reader(context: "Context", filepath: str) -> "dna.BinaryStrea
     if stamp != cache.get("_file_stamp"):
         release_dna_handle(cache.get("_dna_reader"))
         cache.update(_file_stamp=stamp, _dna_reader=None)
+        cache.pop("_source_kind", None)
         if stamp is not None:
             try:
                 cache["_dna_reader"] = get_dna_reader(path, file_format="binary", data_layer="Definition")
             except (OSError, RuntimeError, ValueError) as error:
                 logger.warning(f"Could not read DNA import metadata: {error}")
     return cache.get("_dna_reader")
+
+
+def get_import_source_kind(context: "Context", filepath: str) -> str | None:
+    """Classify the selected file once, without extracting a combined document."""
+    reader = get_import_dna_reader(context, filepath)
+    if reader is None:
+        return None
+    cache = utilities.get_addon_window_manager_properties(context).dna_info
+    if "_source_kind" not in cache:
+        cache["_source_kind"] = "combined" if reader_is_document(reader) else reader_component_type(reader)
+    return cache["_source_kind"]
+
+
+def imports_body(kind: str | None, include_body: bool, has_body_file: bool) -> bool:
+    return kind in {"body", "combined"} or (kind == "head" and include_body and has_body_file)
 
 
 class CHARACTER_DNA_FILE_DATA_PT_panel(bpy.types.Panel):
@@ -143,13 +160,23 @@ class CHARACTER_DNA_EXTRAS_PT_panel(bpy.types.Panel):
             return
 
         operator = context.space_data.active_operator  # type: ignore[attr-defined]
-        stem = Path(operator.filepath).stem.lower()
-        body_file = Path(operator.filepath).parent / "body.dna"
+        kind = get_import_source_kind(context, operator.filepath)
+        has_body_file = kind == "head" and Path(bpy.path.abspath(operator.filepath)).with_name("body.dna").is_file()
         layout = self.layout
-        if stem == "head":
+        if kind == "head":
             row = layout.row()
-            row.enabled = body_file.exists()
+            row.enabled = has_body_file
             row.prop(operator, "include_body")
+        if imports_body(kind, operator.include_body, has_body_file) and control_rig_integration.get_api(context):
+            column = layout.column()
+            column.enabled = operator.import_mesh and operator.import_bones
+            column.prop(operator, "build_control_rig")
+            row = column.row()
+            row.enabled = operator.build_control_rig
+            row.prop(operator, "control_rig_type")
+            if not column.enabled:
+                layout.label(text="Enable Mesh and Bones to build.", icon="INFO")
+        if kind == "head":
             row = layout.row()
             row.enabled = operator.import_face_board
             row.prop(operator, "reuse_face_board")

@@ -55,6 +55,29 @@ def _load_materials(names: set[str]) -> dict[str, bpy.types.Material]:
     return {name: material for name, material in zip(requested, target.materials, strict=True) if material is not None}
 
 
+def _export_metadata(folder: Path | None) -> dict:
+    if not folder:
+        return {}
+    export_manifest = folder / "ExportManifest.json"
+    if export_manifest.exists():
+        with export_manifest.open() as file:
+            try:
+                return json.load(file)
+            except json.JSONDecodeError:
+                logger.warning(f"Failed to load metadata from '{export_manifest}'")
+                return {}
+    logger.warning("Could not load metahuman metadata file! Must not be in a metahuman directory.")
+    return {}
+
+
+def import_instance_name(dna_file_path: Path, name: str | None = None) -> str:
+    """Resolve the scene instance name without changing its component references."""
+    if name:
+        return re.sub(INVALID_NAME_CHARACTERS_REGEX, "_", name)
+    fallback = re.sub(INVALID_NAME_CHARACTERS_REGEX, "_", dna_file_path.stem.strip())
+    return _export_metadata(dna_file_path.parent).get("metaHumanName", fallback)
+
+
 class CharacterComponentBase(metaclass=ABCMeta):
     def __init__(
         self,
@@ -104,7 +127,7 @@ class CharacterComponentBase(metaclass=ABCMeta):
 
         # if no rig_instance is provided, create a new one and supply the dna_file_path to it
         if not self.rig_instance and dna_file_path:
-            name = self._get_name(name=name, dna_file_path=dna_file_path)
+            name = import_instance_name(dna_file_path, name)
             # find a rig instance with the same name and use it if it exists
             for instance in self.scene_properties.rig_instance_list:
                 if instance.name == name:
@@ -222,19 +245,7 @@ class CharacterComponentBase(metaclass=ABCMeta):
 
     @property
     def metadata(self) -> dict:
-        if not self.asset_root_folder:
-            return {}
-
-        export_manifest = self.asset_root_folder / "ExportManifest.json"
-        if export_manifest.exists():
-            with export_manifest.open() as file:
-                try:
-                    return json.load(file)
-                except json.JSONDecodeError:
-                    logger.warning(f"Failed to load metadata from '{export_manifest}'")
-                    return {}
-        logger.warning("Could not load metahuman metadata file! Must not be in a metahuman directory.")
-        return {}
+        return _export_metadata(self.asset_root_folder)
 
     @property
     def thumbnail(self) -> Path | None:
@@ -247,13 +258,6 @@ class CharacterComponentBase(metaclass=ABCMeta):
             if thumbnail_path.exists():
                 return thumbnail_path
         return None
-
-    def _get_name(self, name: str | None = None, dna_file_path: Path | None = None) -> str:
-        if name:
-            return re.sub(INVALID_NAME_CHARACTERS_REGEX, "_", name)
-        if dna_file_path:
-            name = re.sub(INVALID_NAME_CHARACTERS_REGEX, "_", name or dna_file_path.stem.strip())
-        return self.metadata.get("metaHumanName", name)
 
     def _get_lods_settings(self) -> list[tuple[int, bool]]:
         return [(i, getattr(self.dna_import_properties, f"import_lod{i}")) for i in range(NUMBER_OF_HEAD_LODS)]

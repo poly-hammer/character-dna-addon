@@ -202,6 +202,8 @@ def import_face_board_action_from_fbx(
     prefix_instance_name: bool = True,
     prefix_component_name: bool = True,
     clip: FbxAnimationClip | None = None,
+    *,
+    replace: bool = True,
 ) -> bpy.types.Action:
     """Import a face board animation from an FBX file onto the face board armature.
 
@@ -214,6 +216,7 @@ def import_face_board_action_from_fbx(
         prefix_instance_name: Prefix the action name with the instance name.
         prefix_component_name: Prefix the action name with the component name.
         clip: An already loaded clip, to avoid reading the file twice.
+        replace: Replace a same-named Action, or keep all existing Actions and require matching controls.
 
     Returns:
         The created Action, assigned to the face board.
@@ -231,19 +234,39 @@ def import_face_board_action_from_fbx(
     if clip is None:
         clip = load_animation_clip(file_path)
 
-    action = ensure_action(action_name)
-    written = write_face_board_animation(
-        clip,
-        armature,
-        action,
-        exclude_bones=FACE_BOARD_EXCLUDED_CONTROLS,
-        frame_rate=get_scene_frame_rate() if match_frame_rate else None,
-        round_sub_frames=round_sub_frames,
-    )
-    if not written:
-        logger.warning(f"No face board controls matched any node in {file_path.name}.")
-
-    assign_action(armature, action)
+    previous_data = armature.animation_data
+    previous_action = previous_data.action if previous_data and not replace else None
+    previous_slot = getattr(previous_data, "action_slot", None) if previous_action else None
+    action = ensure_action(action_name, replace=replace)
+    try:
+        written = write_face_board_animation(
+            clip,
+            armature,
+            action,
+            exclude_bones=FACE_BOARD_EXCLUDED_CONTROLS,
+            frame_rate=get_scene_frame_rate() if match_frame_rate else None,
+            round_sub_frames=round_sub_frames,
+            preserve_rotation_mode=not replace,
+        )
+        if not written:
+            message = f"No face board controls matched any node in {file_path.name}."
+            if not replace:
+                raise ValueError(message)
+            logger.warning(message)
+        assign_action(armature, action)
+    except Exception:
+        try:
+            data = armature.animation_data
+            if data and not replace:
+                if previous_data is None:
+                    armature.animation_data_clear()
+                elif data.action == action:
+                    data.action = previous_action
+                    if previous_action and HAS_ACTION_SLOTS and data.action_slot != previous_slot:
+                        data.action_slot = previous_slot
+        finally:
+            bpy.data.actions.remove(action)
+        raise
     return action
 
 

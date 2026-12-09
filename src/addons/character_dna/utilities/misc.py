@@ -56,10 +56,12 @@ _ORIGIN_TOLERANCE = 1e-6
 def exclude_rig_instance_evaluation(func: Callable) -> Callable:
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         window_manager_properties = get_addon_window_manager_properties()
+        previous = window_manager_properties.evaluate_dependency_graph
         window_manager_properties.evaluate_dependency_graph = False
-        result = func(*args, **kwargs)
-        window_manager_properties.evaluate_dependency_graph = True
-        return result
+        try:
+            return func(*args, **kwargs)
+        finally:
+            window_manager_properties.evaluate_dependency_graph = previous
 
     return wrapper
 
