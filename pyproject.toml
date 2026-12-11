@@ -36,7 +36,7 @@ dev = [
   "pytest-html>=4.1.1",
   "genbadge[all]>=1.1.2",
   "mkdocs>=1.6.1",
-  "poly-hammer-utils>=0.4.7",
+  "poly-hammer-utils>=0.4.8",
   "ruff>=0.8.0",
   "pre-commit>=4.0.0"
 ]
@@ -417,7 +417,7 @@ dev = [
   "pytest-html>=4.1.1",
   "genbadge[all]>=1.1.2",
   "mkdocs>=1.6.1",
-  "poly-hammer-utils>=0.4.7",
+  "poly-hammer-utils>=0.4.8",
   "pyufbx",
   "ruff>=0.8.0",
   "pre-commit>=4.0.0",
