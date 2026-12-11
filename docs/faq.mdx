@@ -7,30 +7,6 @@ description: If your issue isn't covered here, search the GitHub issues. Most
 
 If your issue isn't covered here, search the [GitHub issues](https://github.com/poly-hammer/character-dna-addon/issues). Most likely, someone has hit it before. If not, open a new one with your Blender version, addon version, and any console output.
 
-## Installing on Windows
-
-### Windows blocks the add-on from loading
-
-Update Character DNA to 0.16.0 or later. From 0.16.0 every Windows binary it ships is digitally signed, so Windows
-11's Smart App Control lets Blender load it.
-
-With Smart App Control on, versions up to 0.15.1 install but stay greyed out in Blender's add-on list and cannot be
-enabled. Event Viewer, under **Applications and Services Logs > Microsoft > Windows > CodeIntegrity > Operational**,
-shows event 3077 for a file such as `_py3dna13_5_2.pyd`, under the policy `VerifiedAndReputableDesktop` with a
-signature count of 0. Smart App Control blocks binaries that carry no signature, and those versions shipped unsigned
-Python modules.
-
-To fix it:
-
-1. In Blender, open **Edit > Preferences > Get Extensions** and update Character DNA, or install it again from the
-   Poly Hammer portal.
-2. Restart Blender, then enable Character DNA.
-
-<Callout type="warn" title="Keep Smart App Control on">
-Do not turn Smart App Control off to load an older version. Once it is off, Windows can only turn it back on by
-reinstalling Windows.
-</Callout>
-
 ## Face Board & Evaluation
 
 ### My Face Board isn't evaluating
