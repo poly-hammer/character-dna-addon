@@ -138,6 +138,10 @@ jobs:
         test-blender-5-2-macos-latest,
       ]
     name: Release
+    # id-token: the release signs in to Azure Artifact Signing through this repository's federated credential.
+    permissions:
+      contents: read
+      id-token: write
     uses: poly-hammer/poly-hammer-workflows/.github/workflows/re-use-blender-release.yaml@main
     secrets: inherit
     with:
@@ -145,3 +149,5 @@ jobs:
       python-version: "3.13"
       environment: ${{ inputs.environment || 'staging' }}
       addon-id: "character_dna"
+      # Smart App Control blocks unsigned .pyd files: sign every Windows binary the packages ship.
+      code-signing: required

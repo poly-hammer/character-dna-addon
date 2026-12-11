@@ -200,9 +200,9 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-dotenv" },
     { name = "pytest-html" },
-    { name = "pyufbx", version = "0.0.0", source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-macosx_11_0_arm64.whl" }, marker = "sys_platform == 'darwin'" },
-    { name = "pyufbx", version = "0.0.0", source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl" }, marker = "sys_platform == 'linux'" },
-    { name = "pyufbx", version = "0.0.0", source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-win_amd64.whl" }, marker = "sys_platform == 'win32'" },
+    { name = "pyufbx", version = "0.0.0+ph.1", source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-macosx_11_0_arm64.whl" }, marker = "sys_platform == 'darwin'" },
+    { name = "pyufbx", version = "0.0.0+ph.1", source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl" }, marker = "sys_platform == 'linux'" },
+    { name = "pyufbx", version = "0.0.0+ph.1", source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-win_amd64.whl" }, marker = "sys_platform == 'win32'" },
     { name = "pyufbx", version = "0.0.7", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32'" },
     { name = "ruff" },
 ]
@@ -240,9 +240,9 @@ dev = [
     { name = "pytest-dotenv", specifier = ">=0.5.2" },
     { name = "pytest-html", specifier = ">=4.1.1" },
     { name = "pyufbx", marker = "sys_platform != 'darwin' and sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "pyufbx", marker = "sys_platform == 'darwin'", path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-macosx_11_0_arm64.whl" },
-    { name = "pyufbx", marker = "sys_platform == 'linux'", path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl" },
-    { name = "pyufbx", marker = "sys_platform == 'win32'", path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-win_amd64.whl" },
+    { name = "pyufbx", marker = "sys_platform == 'darwin'", path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-macosx_11_0_arm64.whl" },
+    { name = "pyufbx", marker = "sys_platform == 'linux'", path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl" },
+    { name = "pyufbx", marker = "sys_platform == 'win32'", path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-win_amd64.whl" },
     { name = "ruff", specifier = ">=0.8.0" },
 ]
 
@@ -1052,8 +1052,8 @@ wheels = [
 
 [[package]]
 name = "pyufbx"
-version = "0.0.0"
-source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-macosx_11_0_arm64.whl" }
+version = "0.0.0+ph.1"
+source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-macosx_11_0_arm64.whl" }
 resolution-markers = [
     "sys_platform == 'darwin'",
 ]
@@ -1061,7 +1061,7 @@ dependencies = [
     { name = "numpy", marker = "sys_platform == 'darwin'" },
 ]
 wheels = [
-    { filename = "pyufbx-0.0.0-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:c9cb0fadc24e8eee673a3faf140aef0d5a4ac48044ef7d90f0c4a7a30f40e4c4" },
+    { filename = "pyufbx-0.0.0+ph.1-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:322f0484394dda73923b7e6bfedfe46941f1c04cee0773f8c70afbd41ad33d09" },
 ]
 
 [package.metadata]
@@ -1069,8 +1069,8 @@ requires-dist = [{ name = "numpy", specifier = ">=1.20.0" }]
 
 [[package]]
 name = "pyufbx"
-version = "0.0.0"
-source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl" }
+version = "0.0.0+ph.1"
+source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl" }
 resolution-markers = [
     "sys_platform == 'linux'",
 ]
@@ -1078,7 +1078,7 @@ dependencies = [
     { name = "numpy", marker = "sys_platform == 'linux'" },
 ]
 wheels = [
-    { filename = "pyufbx-0.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:af4d56f36826b26e3e6c426c58b368bf0185a738a896d506bc560c0bdef5ca01" },
+    { filename = "pyufbx-0.0.0+ph.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:5d6c730b4b9332b417e17f9a4e3a825d859d6d636500000a8c117b1e59d60987" },
 ]
 
 [package.metadata]
@@ -1086,8 +1086,8 @@ requires-dist = [{ name = "numpy", specifier = ">=1.20.0" }]
 
 [[package]]
 name = "pyufbx"
-version = "0.0.0"
-source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-win_amd64.whl" }
+version = "0.0.0+ph.1"
+source = { path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-win_amd64.whl" }
 resolution-markers = [
     "sys_platform == 'win32'",
 ]
@@ -1095,7 +1095,7 @@ dependencies = [
     { name = "numpy", marker = "sys_platform == 'win32'" },
 ]
 wheels = [
-    { filename = "pyufbx-0.0.0-cp313-cp313-win_amd64.whl", hash = "sha256:4c451af8f5b2468b735fc2e1ade94647e31c8965eebf1d52ba7f4876e574d409" },
+    { filename = "pyufbx-0.0.0+ph.1-cp313-cp313-win_amd64.whl", hash = "sha256:3eb918f36049f6dc3618b89d80f823d879b0b0aea6f3901bc6ae8669e6b24f6a" },
 ]
 
 [package.metadata]
