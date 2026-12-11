@@ -89,8 +89,10 @@ def test_body_animation_onto_face_board_is_rejected(load_full_dna_for_animation)
 def test_targeted_face_board_import_keeps_existing_actions_and_selection(load_full_dna_for_animation):
     target = get_active_rig_instance()
     board = target.face_board
+    # Adding to the collection can reallocate it and leave `target` pointing at freed memory.
+    target_name = target.name
     file_path = TEST_ANIMATION_FOLDER / "head" / "MHC_FaceBoardROM.fbx"
-    artist_action = bpy.data.actions.new(f"{target.name}_face_board_{file_path.stem}")
+    artist_action = bpy.data.actions.new(f"{target_name}_face_board_{file_path.stem}")
     board.animation_data_create().action = artist_action
     properties = bpy.context.scene.character_dna
     other = properties.rig_instance_list.add()
@@ -102,7 +104,7 @@ def test_targeted_face_board_import_keeps_existing_actions_and_selection(load_fu
     selected = set(bpy.context.selected_objects)
     active, mode = bpy.context.active_object, bpy.context.mode
     options = {
-        "target_instance": target.name,
+        "target_instance": target_name,
         "target_face_board_uid": str(board.session_uid),
         "filepath": str(file_path),
     }
