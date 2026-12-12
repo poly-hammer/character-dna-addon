@@ -36,7 +36,7 @@ dev = [
   "pytest-html>=4.1.1",
   "genbadge[all]>=1.1.2",
   "mkdocs>=1.6.1",
-  "poly-hammer-utils>=0.4.7",
+  "poly-hammer-utils>=0.4.8",
   "ruff>=0.8.0",
   "pre-commit>=4.0.0"
 ]
@@ -123,9 +123,9 @@ packages = ["src/addons/character_dna"]
 # pre-built wheels the extension bundles
 [tool.uv.sources]
 pyufbx = [
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-win_amd64.whl", marker = "sys_platform == 'win32'"},
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin'"},
-  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl", marker = "sys_platform == 'linux'"},
+  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-win_amd64.whl", marker = "sys_platform == 'win32'"},
+  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin'"},
+  {path = "src/addons/character_dna/wheels/pyufbx-0.0.0+ph.1-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.manylinux_2_28_x86_64.whl", marker = "sys_platform == 'linux'"},
 ]
 
 # =============================================================================
@@ -417,7 +417,7 @@ dev = [
   "pytest-html>=4.1.1",
   "genbadge[all]>=1.1.2",
   "mkdocs>=1.6.1",
-  "poly-hammer-utils>=0.4.7",
+  "poly-hammer-utils>=0.4.8",
   "pyufbx",
   "ruff>=0.8.0",
   "pre-commit>=4.0.0",
