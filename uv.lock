@@ -236,7 +236,7 @@ requires-dist = [
     { name = "fake-bpy-module-latest", marker = "extra == 'stubs'" },
     { name = "genbadge", extras = ["all"], marker = "extra == 'dev'", specifier = ">=1.1.2" },
     { name = "mkdocs", marker = "extra == 'dev'", specifier = ">=1.6.1" },
-    { name = "poly-hammer-utils", marker = "extra == 'dev'", specifier = ">=0.4.8" },
+    { name = "poly-hammer-utils", marker = "extra == 'dev'", specifier = ">=0.5.0" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.0.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6.0.0" },
@@ -255,7 +255,7 @@ dev = [
     { name = "genbadge", extras = ["all"], specifier = ">=1.1.2" },
     { name = "mkdocs", specifier = ">=1.6.1" },
     { name = "pip", specifier = ">=25.3" },
-    { name = "poly-hammer-utils", specifier = ">=0.4.8" },
+    { name = "poly-hammer-utils", specifier = ">=0.5.0" },
     { name = "pre-commit", specifier = ">=4.0.0" },
     { name = "pytest", specifier = ">=8.3.3" },
     { name = "pytest-cov", specifier = ">=6.0.0" },
@@ -869,7 +869,7 @@ wheels = [
 
 [[package]]
 name = "poly-hammer-utils"
-version = "0.4.8"
+version = "0.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3" },
@@ -880,9 +880,9 @@ dependencies = [
     { name = "signify" },
     { name = "tomlkit" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/45/b2/6566756e6057dcce69f6794f2c017b34b7850101ad7d0bb493048c5a50e0/poly_hammer_utils-0.4.8.tar.gz", hash = "sha256:c947517cd5fc331fcc29ca3003b6439624eff2cd088d7fe0a3447af16df38a5b", size = 39400, upload-time = "2026-12-11T16:30:41.792Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ba/6b/64f4bfcf213c4878ff56136c7db6971a19c1a781e79f1be1c3cfbbebb2a0/poly_hammer_utils-0.5.0.tar.gz", hash = "sha256:54614830a2b3394b62f1922ee4d77e22da372bdc137be298537806c4b6fc604a", size = 49211, upload-time = "2026-12-12T11:29:44.262Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/8b/4e7fa49b8aecac12222b5408f600724970230091416242916a0abad3fd00/poly_hammer_utils-0.4.8-py3-none-any.whl", hash = "sha256:9261045c1fda703cc993e15d1fa8cd5c0998a5b9a062fc0b379f952c8aa2ec74", size = 51454, upload-time = "2026-12-11T16:30:40.673Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/1f/b6722d042252fd996686129416f218014925e14a52aa05cbf04c8fb2f95f/poly_hammer_utils-0.5.0-py3-none-any.whl", hash = "sha256:6d8387afb035674dea2adc2dafc09bbe20096a7aabca21578ee4211f633f63eb", size = 62766, upload-time = "2026-12-12T11:29:43.198Z" },
 ]
 
 [[package]]
