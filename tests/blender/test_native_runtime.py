@@ -124,6 +124,22 @@ def test_runtime_adoption_clears_initialization_warning(monkeypatch):
     assert engine._warnings == {}
 
 
+def test_append_retires_only_early_local_sessions(monkeypatch):
+    """A second import handler may have created a session from the source metadata."""
+    instance = object()
+    local = SimpleNamespace(as_pointer=lambda: 1, library=None, override_library=None)
+    linked = SimpleNamespace(as_pointer=lambda: 2, library=object(), override_library=None)
+    override = SimpleNamespace(as_pointer=lambda: 3, library=None, override_library=object())
+    records = {1: "stale", 2: "linked", 3: "override", 4: "other character"}
+    described = []
+    monkeypatch.setattr(engine, "_records", records)
+    monkeypatch.setattr(engine, "carriers", lambda _instance: [local, linked, override])
+    monkeypatch.setattr(engine, "_describe_carrier", lambda carrier, owner: described.append((carrier, owner)))
+    engine.prepare_appended_bindings(instance)
+    assert records == {2: "linked", 3: "override", 4: "other character"}
+    assert described == [(local, instance)]
+
+
 @pytest.mark.parametrize("include_body", [False, True], ids=["head_only", "full_character"])
 def test_import_uses_runtime_without_opt_in(include_body: bool) -> None:
     """An ordinary import installs the only evaluator without a preferences toggle."""

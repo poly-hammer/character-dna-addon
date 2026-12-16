@@ -1128,24 +1128,17 @@ class ForceEvaluate(bpy.types.Operator):
                 return {"CANCELLED"}
             return {"FINISHED"}
 
-        utilities.teardown_scene()
-        utilities.setup_scene()
-        instance = callbacks.get_active_rig_instance()
-        if instance:
-            instance.evaluate()
-            # NOTE: Some dependency graph weirdness here. This is necessary to ensure that the rig logic
-            # evaluates the pose bones, otherwise bone transform updates won't be applied when the face
-            # board updates.
-            current_context = utilities.get_current_context()
-            if instance.head_rig:
-                instance.head_rig.hide_set(False)
-                instance.head_rig.hide_viewport = False
-                utilities.switch_to_pose_mode(instance.head_rig)
-
-            utilities.set_context(current_context)
-
-        window_manager_properties = utilities.get_addon_window_manager_properties(context)
-        window_manager_properties.evaluate_dependency_graph = True
+        try:
+            utilities.teardown_scene()
+            utilities.setup_scene()
+            instance = callbacks.get_active_rig_instance()
+            if instance:
+                # Native driver recovery tags the affected carriers and evaluate()
+                # updates the graph, even if the deform armature is hidden.
+                instance.evaluate()
+        except (RuntimeError, ValueError, OSError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 

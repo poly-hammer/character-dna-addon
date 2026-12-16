@@ -416,6 +416,16 @@ def _describe_carrier(carrier: Any, instance: Any) -> None:
     carrier["settings"]["active_lod"] = instance.view_options.active_lod
 
 
+def prepare_appended_bindings(instance: Any) -> None:
+    """Replace the validated local copy's source metadata before its first solve."""
+    # Another import handler may already have evaluated the source identity.
+    # Even a readable source path can point at a different character's DNA.
+    for carrier in carriers(instance):
+        if not carrier.library and not carrier.override_library:
+            _records.pop(carrier.as_pointer(), None)
+            _describe_carrier(carrier, instance)
+
+
 def carrier_issues(carrier: Any) -> list[str]:
     """Validate a saved graph without installing drivers or requiring live sessions."""
     issues = []

@@ -142,6 +142,52 @@ def test_recovery_of_existing_native_sessions(untrusted_rig, recover):
         assert all(engine._records[key] is record for key, record in records.items())
 
 
+@pytest.mark.parametrize("pose", [False, True], ids=["no_active_object", "posing_face_board"])
+def test_force_evaluate_preserves_context_with_hidden_head(untrusted_rig, pose):
+    """Refreshing drivers must never put a hidden deform rig into Pose Mode."""
+    instance = get_active_rig_instance()
+    layer = bpy.context.view_layer
+    face = instance.face_board
+    if bpy.context.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.select_all(action="DESELECT")
+    layer.objects.active = None
+    hidden = bpy.data.collections.new("Hidden constraints")
+    bpy.context.scene.collection.children.link(hidden)
+    hidden.objects.link(instance.head_rig)
+    for collection in list(instance.head_rig.users_collection):
+        if collection != hidden:
+            collection.objects.unlink(instance.head_rig)
+    hidden.hide_viewport = True
+    instance.head_rig.hide_viewport = pose
+    if pose:
+        face.hide_set(False)
+        face.select_set(True)
+        layer.objects.active = face
+        bpy.ops.object.mode_set(mode="POSE")
+    layer.update()
+    before = (bpy.context.mode, layer.objects.active, set(bpy.context.selected_objects))
+    try:
+        _fail_drivers()
+        assert bpy.ops.character_dna.force_evaluate() == {"FINISHED"}
+        assert (bpy.context.mode, layer.objects.active, set(bpy.context.selected_objects)) == before
+        assert hidden.hide_viewport and not instance.head_rig.visible_get()
+        assert instance.head_rig.hide_viewport == pose
+        assert all(driver.is_valid for driver in _drivers())
+        # The old mode switch was intended to wake up pose evaluation.
+        hidden.hide_viewport = False
+        instance.head_rig.hide_viewport = False
+        layer.update()
+        initial = _pose()
+        face.pose.bones["CTRL_C_jaw"].location.y = 0.2
+        face.update_tag()
+        layer.update()
+        assert _pose() != pytest.approx(initial, abs=1e-6)
+    finally:
+        if bpy.context.mode == "POSE":
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+
 def test_scene_setup_initializes_before_external_callbacks(untrusted_rig):
     """Setup callbacks from other addons must see a ready runtime before evaluating."""
     from character_dna import post_setup_scene_callbacks

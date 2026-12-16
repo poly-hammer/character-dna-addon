@@ -17,6 +17,7 @@ from . import engine, eyes, retention, ui_refresh
 
 logger = logging.getLogger(__name__)
 _transitioning = False
+_staging_append = False
 _undoing = False
 _suspended: set[str] = set()
 _status = "Runtime ready"
@@ -362,10 +363,22 @@ def register() -> None:
         bpy.app.timers.register(_startup, first_interval=0.0)
 
 
+@contextmanager
+def staging_append():
+    """Let the append operator bind its objects once their destination instance exists."""
+    global _staging_append
+    previous = _staging_append
+    _staging_append = True
+    try:
+        yield
+    finally:
+        _staging_append = previous
+
+
 @bpy.app.handlers.persistent
 def _after_import(_context: Any) -> None:
     """Hydrate imported sessions and add convergence to writable appended boards."""
-    if engine.capability()[0]:
+    if not _staging_append and engine.capability()[0]:
         engine.hydrate()
         eyes.upgrade_loaded()
 
