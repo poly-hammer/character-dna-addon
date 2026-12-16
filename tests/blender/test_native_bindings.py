@@ -180,17 +180,24 @@ def test_validation_rechecks_current_driver_ownership(native_objects, change):
 
 
 @pytest.mark.parametrize("scalar_first", [True, False])
-def test_copied_outputs_resolve_scalar_array_and_distinct_owners(native_objects, scalar_first):
+@pytest.mark.parametrize("scalar_path", ["empty_display_size", '["native_scalar"]'], ids=["rna", "custom"])
+def test_copied_outputs_resolve_scalar_array_and_distinct_owners(native_objects, scalar_first, scalar_path):
     """Copied drivers retain independent variables and the original evaluated values."""
     from character_dna.runtime.bindings import owned_curve
 
     carrier, target = native_objects.carrier, native_objects.target
     carrier["outputs"] = [0.125, 0.5, 0.875]
-    target["native_scalar"] = 0.0
     other = bpy.data.objects.new("NativeCopyOther", None)
     bpy.context.scene.collection.objects.link(other)
     before = {obj.as_pointer() for obj in bpy.data.objects}
-    plans = [Target(target, '["native_scalar"]', -1, 0), Target(target, "location", 0, 1)]
+    # Real rig outputs mix scalar and array RNA properties. Blender can lose a custom
+    # property write when an RNA driver runs on the same ID, even with driver_add alone.
+    # Exercise custom scalars on a separate ID and check both cases on the first update.
+    array_owner = target
+    if scalar_path == '["native_scalar"]':
+        target["native_scalar"] = 0.0
+        array_owner = other
+    plans = [Target(target, scalar_path, -1, 0), Target(array_owner, "location", 0, 1)]
     if not scalar_first:
         plans.reverse()
     plans.append(Target(other, "scale", 2, 2))
@@ -208,8 +215,8 @@ def test_copied_outputs_resolve_scalar_array_and_distinct_owners(native_objects,
         assert len(pointers) == len(plans)
         bpy.context.view_layer.update()
         graph = bpy.context.evaluated_depsgraph_get()
-        assert target.evaluated_get(graph)["native_scalar"] == 0.125
-        assert target.evaluated_get(graph).location.x == 0.5
+        assert target.evaluated_get(graph).path_resolve(scalar_path) == 0.125
+        assert array_owner.evaluated_get(graph).location.x == 0.5
         assert other.evaluated_get(graph).scale.z == 0.875
         remove_targets(carrier)
         assert not target.animation_data.drivers and not other.animation_data.drivers

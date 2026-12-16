@@ -12,7 +12,7 @@ from mathutils import Euler, Vector
 
 # local imports
 from .. import utilities
-from ..constants import FACE_BOARD_EXCLUDED_CONTROLS, REGION_VERTEX_GROUP_PREFIX
+from ..constants import FACE_BOARD_EXCLUDED_CONTROLS, ORIGIN_TOLERANCE, REGION_VERTEX_GROUP_PREFIX
 from ..fbx.reader import FbxAnimationClip
 from ..rig_definition import HeadRigDefinition
 from ..utilities import exclude_rig_instance_evaluation
@@ -28,11 +28,11 @@ def _align_head_rig_to_body(head: bpy.types.Object, body: bpy.types.Object) -> N
     body_joint = body.data.bones.get("head") if isinstance(body.data, bpy.types.Armature) else None
     head_joint = head.data.bones.get("head") if isinstance(head.data, bpy.types.Armature) else None
     if body_joint and head_joint:
-        # Only compensate for different rest skeletons. Poses belong to the constraints,
-        # and float noise between matching DNA files should not move the origin.
-        delta = body_joint.head_local - head_joint.head_local
-        if delta.length > 1e-5:
-            placement.translation = placement @ delta
+        # A missed rest offset becomes a deformation under the world-space constraints
+        # and would be baked into every vertex of a neutral sculpt.
+        offset = placement.to_3x3() @ (body_joint.head_local - head_joint.head_local)
+        if offset.length > ORIGIN_TOLERANCE:
+            placement.translation += offset
     head.matrix_world = placement
 
 

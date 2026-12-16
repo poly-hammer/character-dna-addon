@@ -184,7 +184,7 @@ wheels = [
 
 [[package]]
 name = "character-dna-addon"
-version = "0.16.6"
+version = "0.16.7"
 source = { editable = "." }
 dependencies = [
     { name = "sentry-sdk" },

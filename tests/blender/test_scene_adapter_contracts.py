@@ -234,7 +234,13 @@ def test_texture_reimport_purges_previous_placeholder_images(minimal_character, 
     assert all(bpy.data.images.get(name) is None for name in names)
 
 
-def test_head_placement_preserves_rest_alignment_on_a_transformed_posed_body(empty_character_scene):
+@pytest.mark.parametrize(
+    "rest_offset, same_origin",
+    [((0.02, 0.0, -0.05), False), ((6e-6, 6e-6, 0.0), False), ((3e-7, 0.0, 0.0), True)],
+)
+def test_head_placement_preserves_rest_alignment_on_a_transformed_posed_body(
+    empty_character_scene, rest_offset, same_origin
+):
     from mathutils import Matrix
 
     from character_dna.components.head import _align_head_rig_to_body
@@ -245,13 +251,14 @@ def test_head_placement_preserves_rest_alignment_on_a_transformed_posed_body(emp
     body.rotation_euler.z = 0.7
     body.scale = (1.2, 1.2, 1.2)
     body.pose.bones["head"].location.y = 0.25
-    head.data.transform(Matrix.Translation((0.02, 0.0, -0.05)))
+    head.data.transform(Matrix.Translation(rest_offset))
     bpy.context.view_layer.update()
 
     _align_head_rig_to_body(head, body)
     expected = body.matrix_world @ body.data.bones["head"].head_local
     actual = head.matrix_world @ head.data.bones["head"].head_local
     assert tuple(actual) == pytest.approx(tuple(expected), abs=1e-6)
+    assert (head.location == body.location) is same_origin
 
 
 def test_reconstraining_face_board_reuses_child_of_and_preserves_other_constraints(empty_character_scene):

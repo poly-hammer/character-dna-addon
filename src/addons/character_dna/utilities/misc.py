@@ -37,6 +37,7 @@ from ..constants import (
     INVALID_NAME_CHARACTERS_REGEX,
     MATERIALS_FILE_PATH,
     NUMBER_OF_HEAD_LODS,
+    ORIGIN_TOLERANCE,
     SCRIPTS_FOLDER,
     TEMP_FOLDER,
     ToolInfo,
@@ -48,9 +49,6 @@ from .head_shader import has_normal_format
 
 
 logger = logging.getLogger(__name__)
-
-# Distance below which two object origins are treated as already coincident.
-_ORIGIN_TOLERANCE = 1e-6
 
 
 def exclude_rig_instance_evaluation(func: Callable) -> Callable:
@@ -1201,7 +1199,7 @@ def align_face_board_origin(face_board_object: bpy.types.Object, rig_object: bpy
             return False
 
     world_location = rig_object.matrix_world.translation.copy()
-    if (face_board_object.matrix_world.translation - world_location).length <= _ORIGIN_TOLERANCE:
+    if (face_board_object.matrix_world.translation - world_location).length <= ORIGIN_TOLERANCE:
         return False
 
     set_armature_object_origin(face_board_object, world_location)
