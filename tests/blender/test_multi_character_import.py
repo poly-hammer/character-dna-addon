@@ -11,7 +11,7 @@ from pathlib import Path
 import bpy
 import pytest
 
-from mathutils import Quaternion
+from mathutils import Quaternion, Vector
 
 from character_dna.runtime import engine, eyes
 from character_dna.runtime.bindings import owned_curve
@@ -87,6 +87,29 @@ def animated_scene_with_a_second_character(rig_factory, tmp_path_factory):
         animate_character(first)
         import_dna(TEST_DNA_FOLDER / "default" / "head.dna")
         yield bpy.context.scene.character_dna.rig_instance_list
+
+
+def test_second_import_places_the_head_at_the_body_origin(animated_scene_with_a_second_character):
+    instance = animated_scene_with_a_second_character[1]
+    head, body = instance.head_rig, instance.body_rig
+    origin = body.matrix_world.translation
+    assert abs(origin.x) > 0.1
+    assert tuple(head.location) == pytest.approx(tuple(body.location), abs=1e-5)
+    for obj in (head, instance.head_mesh, instance.body_mesh, instance.face_board):
+        assert tuple(obj.matrix_world.translation) == pytest.approx(tuple(origin), abs=1e-5), obj.name
+
+    # World-space constraints can make the two heads coincide even with a misplaced rig.
+    # The root must also agree in armature space, without compensating for the scene offset.
+    assert tuple(head.pose.bones["root"].head) == pytest.approx(tuple(body.pose.bones["root"].head), abs=1e-5)
+
+
+def test_second_import_places_eye_aim_in_front_of_its_own_eyes(animated_scene_with_a_second_character):
+    instance = animated_scene_with_a_second_character[1]
+    head, board = instance.head_rig, instance.face_board
+    eyes = head.pose.bones["FACIAL_L_Eye"].head + head.pose.bones["FACIAL_R_Eye"].head
+    expected = head.matrix_world @ (eyes / 2 + Vector((0, -0.3, 0)))
+    aim = board.matrix_world @ board.pose.bones["CTRL_C_eyesAim"].head
+    assert tuple(aim) == pytest.approx(tuple(expected), abs=1e-5)
 
 
 def test_second_import_places_the_face_board_beside_its_own_head(animated_scene_with_a_second_character):

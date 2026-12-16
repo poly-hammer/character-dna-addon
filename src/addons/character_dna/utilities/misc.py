@@ -1254,17 +1254,16 @@ def position_eye_aim(head_rig_object: bpy.types.Object, face_board_object: bpy.t
         left_eye_bone = head_rig_object.pose.bones.get("FACIAL_L_Eye")
         right_eye_bone = head_rig_object.pose.bones.get("FACIAL_R_Eye")
         if left_eye_bone and right_eye_bone:
-            eye_center = head_rig_object.matrix_world.inverted() @ ((left_eye_bone.head + right_eye_bone.head) / 2)
-            target_eye_aim_world_location = eye_center + Vector((0, -0.3, 0))
+            # Pose bones are in head-rig space, while edit bones are in face-board space.
+            eye_center = (left_eye_bone.head + right_eye_bone.head) / 2
+            head_to_board = face_board_object.matrix_world.inverted() @ head_rig_object.matrix_world
+            target = head_to_board @ (eye_center + Vector((0, -0.3, 0)))
 
             switch_to_edit_mode(face_board_object)
             if isinstance(face_board_object.data, bpy.types.Armature):
                 eye_aim_center = face_board_object.data.edit_bones.get("CTRL_C_eyesAim")
                 if eye_aim_center:
-                    eye_aim_world_location = face_board_object.matrix_world.inverted() @ eye_aim_center.head
-
-                    # calculate the offset between the current eye aim location and the target location
-                    offset = eye_aim_world_location - target_eye_aim_world_location
+                    offset = eye_aim_center.head - target
 
                     # move all eye aim bones by the offset
                     for bone_name in EYE_AIM_BONES:

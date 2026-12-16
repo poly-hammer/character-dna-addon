@@ -22,6 +22,20 @@ from .base import CharacterComponentBase
 logger = logging.getLogger(__name__)
 
 
+def _align_head_rig_to_body(head: bpy.types.Object, body: bpy.types.Object) -> None:
+    """Place the new head in the body's frame before adding world-space constraints."""
+    placement = body.matrix_world.copy()
+    body_joint = body.data.bones.get("head") if isinstance(body.data, bpy.types.Armature) else None
+    head_joint = head.data.bones.get("head") if isinstance(head.data, bpy.types.Armature) else None
+    if body_joint and head_joint:
+        # Only compensate for different rest skeletons. Poses belong to the constraints,
+        # and float noise between matching DNA files should not move the origin.
+        delta = body_joint.head_local - head_joint.head_local
+        if delta.length > 1e-5:
+            placement.translation = placement @ delta
+    head.matrix_world = placement
+
+
 class CharacterComponentHead(CharacterComponentBase):
     @exclude_rig_instance_evaluation
     def import_action(
@@ -66,7 +80,7 @@ class CharacterComponentHead(CharacterComponentBase):
                 clip=clip,
             )
 
-    def ingest(self, align: bool = True, constrain: bool = True) -> tuple[bool, str]:  # noqa: PLR0912
+    def ingest(self, align: bool = True, constrain: bool = True) -> tuple[bool, str]:
         valid, message = self.dna_importer.run()
         self.rig_instance.head_rig = self.dna_importer.rig_object
 
@@ -107,16 +121,7 @@ class CharacterComponentHead(CharacterComponentBase):
                 )
 
                 if align:
-                    # Align the head rig with the body rig if it exists
-                    body_object_head_bone = self.body_rig_object.pose.bones.get("head")
-                    head_object_head_bone = self.head_rig_object.pose.bones.get("head")
-                    if body_object_head_bone and head_object_head_bone:
-                        # get the location offset between the body head bone and the head head bone
-                        body_head_location = body_object_head_bone.matrix @ Vector((0, 0, 0))
-                        head_head_location = head_object_head_bone.matrix @ Vector((0, 0, 0))
-                        delta = body_head_location - head_head_location
-                        # move the head rig object to align with the body rig head bone
-                        self.head_rig_object.location += delta
+                    _align_head_rig_to_body(self.head_rig_object, self.body_rig_object)
             # if this isn't the first rig, move it to the right of the last head mesh
             elif len(self.scene_properties.rig_instance_list) > 1:
                 last_instance = self.scene_properties.rig_instance_list[-2]
