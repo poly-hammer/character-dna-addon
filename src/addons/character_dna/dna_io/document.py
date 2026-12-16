@@ -25,6 +25,7 @@ _read_cache: OrderedDict[str, tuple[dict, dict[str, bytes]]] = OrderedDict()
 MAX_VIEW_CACHE_BYTES = 256 * 1024**2
 _pending: dict[Path, dict] = {}
 _pending_targets: dict[Path, set | None] = {}
+_deferred_packed: set[Path] = set()
 
 
 def fingerprint(data: bytes) -> str:
@@ -116,12 +117,50 @@ def _atomic_write(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def replace_file(path: Path, data: bytes) -> None:
+    """Atomically replace an external DNA file without publishing a working edit."""
+    _atomic_write(path, data)
+
+
+def release_materialized(root: Path) -> None:
+    """Forget the disposable partitions held by a retiring packing session."""
+    for path in list(_leases):
+        if path.is_relative_to(root):
+            del _leases[path]
+
+
+def _write_source(path: Path, data: bytes) -> None:
+    """Keep the previous working file if replacing the embedded document fails."""
+    from . import packing
+
+    if path.resolve() not in _deferred_packed and packing.is_working_path(path):
+        with file_transaction([path]):
+            _atomic_write(path, data)
+    else:
+        _atomic_write(path, data)
+
+
 @contextmanager
-def file_transaction(paths: Iterable[Path]) -> Iterator[None]:
+def file_transaction(paths: Iterable[Path], *, publish_packed: bool = True) -> Iterator[None]:
     """Restore overwritten files and remove new outputs if publication fails."""
+    from . import packing
+
     before = {path.resolve(): path.read_bytes() if path.exists() else None for path in paths}
+    # A single edit may write the same component several times. Publish after
+    # its outermost transaction succeeds, with one swap for a paired restore.
+    packed = {
+        path
+        for path in before
+        if path not in _leases and path not in _deferred_packed and packing.is_working_path(path)
+    }
+    if publish_packed:
+        for path in packed:
+            packing.validate_working_path(path)
+    _deferred_packed.update(packed)
     try:
         yield
+        if publish_packed and (changed := [path for path in packed if path.read_bytes() != before[path]]):
+            packing.publish_paths(changed)
     except Exception:
         for path, content in before.items():
             if content is None:
@@ -129,6 +168,8 @@ def file_transaction(paths: Iterable[Path]) -> Iterator[None]:
             elif not path.exists() or path.read_bytes() != content:
                 _atomic_write(path, content)
         raise
+    finally:
+        _deferred_packed.difference_update(packed)
 
 
 def restore_files(contents: dict[Path, bytes | None]) -> None:
@@ -165,7 +206,7 @@ def write_document(
     }
     published = merged_graph.to_bytes(graph, payload)
     _check_revision(path, expected_revision)
-    _atomic_write(path, published)
+    _write_source(path, published)
     manifest["scene_bridges"] = bridges
     _cache_read(fingerprint(published), manifest, parts)
 
@@ -206,12 +247,12 @@ def merge_files(paths: dict[str, Path], destination: Path, name: str) -> None:
     write_document(destination, manifest, parts)
 
 
-def materialize(path: Path) -> tuple[dict, dict[str, Path]]:
+def materialize(path: Path, *, directory: Path | None = None) -> tuple[dict, dict[str, Path]]:
     """Make disposable SDK working copies; the combined document is authoritative."""
     path = path.resolve()
     manifest, parts = read_document(path)
     revision = fingerprint(path.read_bytes())
-    root = Path(tempfile.mkdtemp(prefix="character-dna-")) / str(uuid.UUID(manifest["id"])) / "rig"
+    root = directory or Path(tempfile.mkdtemp(prefix="character-dna-")) / str(uuid.UUID(manifest["id"])) / "rig"
     result = {}
     for kind in PARTITIONS:
         target = root / f"{kind}.dna"
@@ -222,30 +263,55 @@ def materialize(path: Path) -> tuple[dict, dict[str, Path]]:
 
 
 def validate_write(path: Path) -> None:
-    lease = _leases.get(path.resolve())
-    if lease is None:
-        import bpy
+    import bpy
 
-        from ..constants import ToolInfo
+    from ..constants import ToolInfo
+    from ..ui.callbacks import is_reference_readonly
+    from . import packing
 
-        # A failed load/reconnect must not turn an old disposable cache into
-        # an ordinary writable DNA file and silently bypass the document.
-        for scene in bpy.data.scenes:
-            properties = getattr(scene, ToolInfo.NAME, None)
-            for instance in properties.rig_instance_list if properties else ():
-                if instance.get("combined_dna_path") and any(
-                    Path(bpy.path.abspath(instance.component(kind).dna_file_path)).resolve() == path.resolve()
-                    for kind in PARTITIONS
-                ):
+    target = path.resolve()
+    lease = _leases.get(target)
+    if lease:
+        document, partition, revision = lease
+        if fingerprint(document.read_bytes()) != revision:
+            raise ValueError("The combined DNA changed on disk. Reload it before committing edits.")
+        if not packing.is_working_path(document):
+            return
+        if document not in _pending and target.read_bytes() != read_document(document)[1][partition]:
+            raise ValueError("The packed DNA component changed on disk. Reload it before committing edits.")
+    # A failed load/reconnect must not turn an old disposable cache into
+    # an ordinary writable DNA file and silently bypass its owner.
+    for scene in bpy.data.scenes:
+        properties = getattr(scene, ToolInfo.NAME, None)
+        for instance in properties.rig_instance_list if properties else ():
+            combined = instance.get("combined_dna_path")
+            for kind in PARTITIONS:
+                if not combined and not packing.is_packed(instance, kind):
+                    continue
+                if Path(bpy.path.abspath(instance.component(kind).dna_file_path)).resolve() != target:
+                    continue
+                if combined and (not lease or lease[0] != Path(bpy.path.abspath(combined)).resolve()):
                     raise ValueError("The combined DNA is disconnected. Reload its document before committing edits.")
-    if lease and fingerprint(lease[0].read_bytes()) != lease[2]:
-        raise ValueError("The combined DNA changed on disk. Reload it before committing edits.")
+                if packing.is_packed(instance, kind):
+                    if is_reference_readonly(instance, kind) or scene.library:
+                        raise ValueError("Linked DNA is read-only. Edit the source character or append it first.")
+                    source = lease[0] if lease else target
+                    if not packing.is_working_path(source):
+                        raise ValueError(
+                            "The packed DNA is disconnected. Reload the character before committing edits."
+                        )
+                    if source not in _deferred_packed:
+                        packing.validate_working_path(source)
 
 
 def publish_partition(path: Path, *, targets: set | None = None) -> None:
     """Publish a successfully written SDK partition back into its document."""
+    from . import packing
+
     lease = _leases.get(path.resolve())
     if lease is None:
+        if path.resolve() not in _deferred_packed:
+            packing.publish_path(path)
         return
     document, kind, revision = lease
     if document in _pending:
@@ -275,26 +341,22 @@ def edit_transaction(instance: Any):
     import bpy
 
     authored = Path(bpy.path.abspath(instance.edit_target.dna_file_path)).resolve()
-    previous = authored.read_bytes()
+    validate_write(authored)
     combined = (
         Path(bpy.path.abspath(instance["combined_dna_path"])).resolve() if instance.get("combined_dna_path") else None
     )
     if combined:
-        validate_write(authored)
         manifest, parts = read_document(combined)
         revision = fingerprint(combined.read_bytes())
         _pending[combined] = manifest
         _pending_targets[combined] = set()
     try:
-        yield
-        if combined:
-            parts[instance.editor_component] = authored.read_bytes()
-            _publish_edit(combined, _pending[combined], parts, revision, _pending_targets[combined])
-            _advance_lease(authored, combined)
-    except Exception:
-        if authored.read_bytes() != previous:
-            _atomic_write(authored, previous)
-        raise
+        with file_transaction([authored]):
+            yield
+            if combined:
+                parts[instance.editor_component] = authored.read_bytes()
+                _publish_edit(combined, _pending[combined], parts, revision, _pending_targets[combined])
+                _advance_lease(authored, combined)
     finally:
         if combined:
             _pending.pop(combined, None)
@@ -321,7 +383,7 @@ def _publish_edit(path: Path, manifest: dict, parts: dict[str, bytes], revision:
             path, parts, targets, _payload(path), manifest.get("scene_bridges", []), previous.get("scene_bridges", [])
         )
         _check_revision(path, revision)
-        _atomic_write(path, published)
+        _write_source(path, published)
         _cache_read(fingerprint(published), manifest, parts)
     else:
         write_document(path, manifest, parts, expected_revision=revision)
@@ -336,7 +398,9 @@ def _advance_lease(path: Path, document: Path) -> None:
 
 def partition_backup(path: Path) -> bytes | None:
     """Keep a working partition recoverable if publishing its document fails."""
-    return path.read_bytes() if path.resolve() in _leases else None
+    from . import packing
+
+    return path.read_bytes() if path.resolve() in _leases or packing.is_working_path(path) else None
 
 
 def split_files(path: Path, directory: Path) -> dict[str, Path]:
@@ -371,7 +435,12 @@ def split_files(path: Path, directory: Path) -> dict[str, Path]:
 
 def bind_instance(instance: Any, path: Path, *, restore_bridges: bool = True) -> None:
     """Bind an existing scene rig to the two SDK partitions of one document."""
-    manifest, paths = materialize(path)
+    from . import packing
+
+    # A restore must refresh the SDK views held by the packed owner, or a
+    # later recovery could rebind the old, pre-restore component files.
+    directory = path.parent / "rig" if packing.is_working_path(path) else None
+    manifest, paths = materialize(path, directory=directory)
     instance.destroy()
     instance["combined_dna_path"] = str(path.resolve())
     instance["combined_dna_id"] = manifest["id"]
@@ -414,10 +483,11 @@ def publish_scene_bridges(instance: Any) -> None:
     """Keep cross-component scene correctives in the standalone addon document."""
     import bpy
 
-    path = instance.get("combined_dna_path")
+    combined = instance.get("combined_dna_path")
+    path = Path(bpy.path.abspath(combined)).resolve() if combined else None
     working = Path(bpy.path.abspath(instance.head_dna_file_path))
     validate_write(working)
-    manifest, parts = read_document(Path(path)) if path else (scene_extensions(instance), {})
+    manifest, parts = read_document(path) if path else (scene_extensions(instance), {})
     bridges = collect_scene_bridges(instance, manifest)
     if bridges == manifest.get("scene_bridges", []):
         return
@@ -425,20 +495,21 @@ def publish_scene_bridges(instance: Any) -> None:
     if not path:
         _publish_scene_extensions(instance, manifest)
         return
-    if Path(path).resolve() in _pending:
-        _pending[Path(path).resolve()] = manifest
+    if path in _pending:
+        _pending[path] = manifest
         return
-    _publish_edit(Path(path), manifest, parts, _leases[working.resolve()][2], set())
-    _advance_lease(working, Path(path))
+    _publish_edit(path, manifest, parts, _leases[working.resolve()][2], set())
+    _advance_lease(working, path)
 
 
 def collect_scene_bridges(instance: Any, manifest: dict | None = None) -> list[dict]:
     """Gather current relationships without writing to either authoring file."""
+    import bpy
     import numpy as np
 
     path = instance.get("combined_dna_path")
     if manifest is None:
-        manifest = read_document(Path(path))[0] if path else scene_extensions(instance)
+        manifest = read_document(Path(bpy.path.abspath(path)))[0] if path else scene_extensions(instance)
     available = {
         kind: {
             name
@@ -529,6 +600,7 @@ def _publish_scene_extensions(instance: Any, manifest: dict) -> None:
 
     kind = instance.editor_component
     path = Path(bpy.path.abspath(instance.component(kind).dna_file_path))
+    validate_write(path)
     original = path.read_bytes()
     bridges = [bridge for bridge in manifest["scene_bridges"] if bridge["source"]["kind"] == kind]
     with tempfile.TemporaryDirectory(prefix="dna-extensions-") as directory:
@@ -548,7 +620,7 @@ def _publish_scene_extensions(instance: Any, manifest: dict) -> None:
         getattr(instance, f"destroy_{kind}")()
         if path.read_bytes() != original:
             raise ValueError("The component DNA changed while preparing corrective metadata.")
-        _atomic_write(path, staged.read_bytes())
+        _write_source(path, staged.read_bytes())
         instance.component(kind).initialize()
 
 
@@ -645,19 +717,31 @@ def restore_scene_documents() -> None:
 
     from ..constants import ToolInfo
     from ..utilities import editors_available
+    from . import packing
 
     for scene in bpy.data.scenes:
+        if scene.library:
+            continue
         properties = getattr(scene, ToolInfo.NAME, None)
         for instance in properties.rig_instance_list if properties else ():
             if path := instance.get("combined_dna_path"):
-                from ..runtime import engine
+                from ..runtime import controller, engine
 
                 try:
+                    packed = packing.is_packed(instance, "head") or packing.is_packed(instance, "body")
+                    if packed and instance.get("reference_mode") in {"LINK", "EDITABLE_LINK"}:
+                        continue
                     if editors_available():
                         from ..editors.converter.source import views as source_views
 
                         source_views.refresh_transforms(instance)
-                    bind_instance(instance, Path(bpy.path.abspath(path)))
+                    if packed:
+                        # Packing already materialized the verified component views.
+                        with controller.preserve_bindings():
+                            instance.initialize()
+                            restore_scene_bridges(instance, read_document(Path(path))[0])
+                    else:
+                        bind_instance(instance, Path(bpy.path.abspath(path)))
                     if not engine.carriers(instance) and instance.auto_evaluate:
                         engine.install(instance)
                 except (ValueError, RuntimeError, OSError):

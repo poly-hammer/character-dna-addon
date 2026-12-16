@@ -394,8 +394,10 @@ def setup_scene(*_: Any) -> None:
 
     # Other addons' setup callbacks may evaluate the graph immediately. Prepare
     # our sessions first so those evaluations have both the callback and its data.
+    from ..dna_io import packing
     from ..dna_io.document import restore_scene_documents
 
+    packing.restore_scene()
     try:
         restore_scene_documents()
     except (ValueError, RuntimeError, OSError):
@@ -415,6 +417,7 @@ def setup_scene(*_: Any) -> None:
 
 
 def teardown_scene(*_: Any) -> None:
+    from ..dna_io import packing
     from ..runtime import controller, engine
 
     if editors := get_editors():
@@ -425,6 +428,7 @@ def teardown_scene(*_: Any) -> None:
     with controller.preserve_bindings():
         for instance in getattr(scene_properties, "rig_instance_list", []):
             instance.destroy()
+    packing.clear()
     logger.info("De-allocated Rig Logic instances...")
 
 

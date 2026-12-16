@@ -6,6 +6,10 @@ description: On a production, you'll often set up an asset in one .blend file
 
 On a production, you'll often set up an asset in one `.blend` file and then bring it into another `.blend` file. For MetaHumans, you need to use the **Append** or **Link** operation to do this correctly since there is more than just Blender data involved, and the DNA file relationships need to be reconfigured.
 
+## Bring a character to another computer
+
+In the source file, choose **File → External Data → [Pack DNA Files](../free-features/pack-dna-files.mdx)** and save the `.blend`. An appended character then carries its own DNA. A linked character uses the DNA in its source library, including when **Editable Rig** is enabled. Use Blender's **Pack Linked Libraries** separately to include a linked library in the destination file.
+
 ## How To
 
 Open **File → Import → MetaHuman Append/Link (.blend)** and select a `.blend` file instead of a `.dna`. You'll see a list of MetaHumans available in that file. Pick one and choose the operation:

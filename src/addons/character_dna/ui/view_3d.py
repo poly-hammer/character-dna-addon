@@ -1,5 +1,5 @@
 # standard library imports
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # third party imports
 import bpy
@@ -480,6 +480,33 @@ class CHARACTER_DNA_PT_rig_instance(bpy.types.Panel):
             row.label(text="Rig Logic Linked Data:")
 
 
+def _draw_dna_file(box: bpy.types.UILayout, instance: "RigInstance", kind: str) -> None:
+    """Show the original packed filename without exposing a disposable SDK path."""
+    from ..dna_io import packing
+
+    row = box.row()
+    prop = f"{kind}_dna_file_path"
+    if packing.is_packed(instance, kind):
+        if not getattr(instance, prop):
+            row.alert = True
+            row.label(text="Could not restore packed DNA.", icon="ERROR")
+            return
+        filename = PureWindowsPath(packing.original_path(instance, kind)).name
+        row.label(text=f"Packed · {filename}" if filename else "Packed DNA", icon="PACKAGE")
+        return
+
+    combined = instance.get("combined_dna_path")
+    path = combined or getattr(instance, prop)
+    missing = bool(path) and not Path(bpy.path.abspath(path)).is_file()
+    row.alert = not path or missing
+    row.enabled = not combined
+    row.prop(instance, "combined_dna_file_path" if combined else prop, icon="RNA")
+    if missing:
+        row = box.row()
+        row.alert = True
+        row.label(text="DNA file not found on disk.", icon="ERROR")
+
+
 class CHARACTER_DNA_PT_rig_instance_head_sub_panel(bpy.types.Panel):
     bl_parent_id = "CHARACTER_DNA_PT_rig_instance"
     bl_label = ""
@@ -516,19 +543,7 @@ class CHARACTER_DNA_PT_rig_instance_head_sub_panel(bpy.types.Panel):
 
             box = self.layout.box()
             box.enabled = not is_reference_readonly(instance)
-            row = box.row()
-            row.alert = False
-            combined = instance.get("combined_dna_path")
-            dna_path = combined or instance.head_dna_file_path
-            bad_path = dna_path and not Path(bpy.path.abspath(dna_path)).exists()
-            if not dna_path or bad_path:
-                row.alert = True
-            row.enabled = not combined
-            row.prop(instance, "combined_dna_file_path" if combined else "head_dna_file_path", icon="RNA")
-            if bad_path:
-                row = box.row()
-                row.alert = True
-                row.label(text="DNA File not found on disk.", icon="ERROR")
+            _draw_dna_file(box, instance, "head")
             row = box.row()
             row.alert = False
             if not instance.face_board:
@@ -578,19 +593,7 @@ class CHARACTER_DNA_PT_rig_instance_body_sub_panel(bpy.types.Panel):
 
             box = self.layout.box()
             box.enabled = not is_reference_readonly(instance)
-            row = box.row()
-            row.alert = False
-            combined = instance.get("combined_dna_path")
-            dna_path = combined or instance.body_dna_file_path
-            bad_path = dna_path and not Path(bpy.path.abspath(dna_path)).exists()
-            if not dna_path or bad_path:
-                row.alert = True
-            row.enabled = not combined
-            row.prop(instance, "combined_dna_file_path" if combined else "body_dna_file_path", icon="RNA")
-            if bad_path:
-                row = box.row()
-                row.alert = True
-                row.label(text="DNA File not found on disk.", icon="ERROR")
+            _draw_dna_file(box, instance, "body")
             row = box.row()
             row.prop(instance, "control_rig", icon="CON_ARMATURE")
             row = box.row()

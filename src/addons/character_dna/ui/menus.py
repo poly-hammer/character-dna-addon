@@ -27,6 +27,25 @@ def remove_dna_import_menu():
     bpy.types.TOPBAR_MT_file_import.remove(dna_import_operator_menu_item)
 
 
+def dna_packing_menu_items(self: bpy.types.Menu, _: "Context") -> None:
+    """Keep manual DNA packing independent of Blender's automatic resource packing."""
+    if not self.layout:
+        return
+    self.layout.separator()
+    self.layout.operator(f"{ToolInfo.NAME}.pack_dna_files")
+    self.layout.operator(f"{ToolInfo.NAME}.unpack_dna_files")
+
+
+def add_dna_packing_menu() -> None:
+    menu = bpy.types.TOPBAR_MT_file_external_data
+    menu.remove(dna_packing_menu_items)
+    menu.append(dna_packing_menu_items)
+
+
+def remove_dna_packing_menu() -> None:
+    bpy.types.TOPBAR_MT_file_external_data.remove(dna_packing_menu_items)
+
+
 class CHARACTER_DNA_MT_rig_logic_add(bpy.types.Menu):
     bl_idname = "CHARACTER_DNA_MT_rig_logic_add"
     bl_label = "Rig Logic"
