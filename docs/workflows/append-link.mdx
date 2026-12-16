@@ -1,22 +1,21 @@
 ---
 title: Append & Link
-description: Bring a MetaHuman from another Blender file into your scene and keep its DNA files connected.
+description: On a production, you'll often set up an asset in one .blend file
+  and then bring it into another .blend file.
 ---
 
-Use **MetaHuman Append/Link** to bring a character from another `.blend` file into your scene. Character DNA checks the source rig's DNA paths before loading the character.
+On a production, you'll often set up an asset in one `.blend` file and then bring it into another `.blend` file. For MetaHumans, you need to use the **Append** or **Link** operation to do this correctly since there is more than just Blender data involved, and the DNA file relationships need to be reconfigured.
 
-## Append or link a character
+## How To
 
-Open **File → Import → MetaHuman Append/Link (.blend)** and select a `.blend` file. Pick a character from the list and choose an operation.
+Open **File → Import → MetaHuman Append/Link (.blend)** and select a `.blend` file instead of a `.dna`. You'll see a list of MetaHumans available in that file. Pick one and choose the operation:
 
-- **Append** creates an independent copy of the Blender objects. It keeps the active LOD and copies the individual object and collection visibility settings from the source scene's first view layer into the current view layer. The DNA files remain external.
-- **Link** references the MetaHuman in the source file so updates propagate. Enable **Editable Rig** to make the face board and control rig editable in the current scene while the character assets stay linked.
+- **Append** — copy the MetaHuman into the current file (independent copy).
+- **Link** — reference the MetaHuman from the source file (updates propagate).
 
-<DocImage src="../images/append-link/file_dialog.png" alt="MetaHuman selection and Append or Link options in Blender's file browser" />
+![Append/Link a MetaHuman from a .blend](../images/append-link/file_dialog.png)
 
-## Move a character between computers
-
-Keep the `.blend` and its DNA files together. If a DNA file is missing, open the source `.blend` and update **Head DNA File** or **Body DNA File** in [Rig Instances](../free-features/rig-instances.mdx#linked-data). Use `//head.dna` and `//body.dna` if the files are beside the source `.blend`. Save the source file and retry the import.
+When linking, there is an option `Editable Rig` that can be turned on. This make's the linked MetaHuman's face board and control rig native to the blender scene, thus allowing you to pose and animated with the rigs while not being able to edit the other data on the MetaHuman objects.
 
 ## Keep the Collection Names Intact
 

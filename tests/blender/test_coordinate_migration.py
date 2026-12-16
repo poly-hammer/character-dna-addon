@@ -13,6 +13,35 @@ from character_dna.utilities import migration
 from constants import TEST_DNA_FOLDER
 
 
+def test_recovery_cleanup_after_retry(monkeypatch, tmp_path):
+    """A partial conversion retains a copy until the whole scene succeeds, including on retry."""
+    first, retry, unrelated = (tmp_path / name for name in ("first.blend", "retry.blend", "other.blend"))
+    for path in (first, retry, unrelated):
+        path.touch()
+    snapshots = iter((first, retry))
+    monkeypatch.setattr(migration, "save_migration_backup", lambda: next(snapshots))
+    monkeypatch.setattr(migration, "_recovery_files", {})
+    context = SimpleNamespace(scene=SimpleNamespace(session_uid=1))
+    messages = []
+
+    def report(_level, message):
+        messages.append(message)
+
+    with migration.migration_recovery(context, report) as attempt:
+        attempt.save()
+        attempt.failed = True
+    assert first.is_file() and migration.recovery_file(context.scene) == first
+    assert not migration.recovery_file(SimpleNamespace(session_uid=2))
+    assert "Open Recovery Copy" in messages[0]
+    with migration.migration_recovery(context, report) as outer:
+        with migration.migration_recovery(context, report) as inner:
+            inner.save()
+        outer.save()
+        assert first.is_file() and retry.is_file()
+    assert not first.exists() and not retry.exists() and unrelated.is_file()
+    assert migration.recovery_file(context.scene) is None
+
+
 @pytest.mark.parametrize(
     ("angle", "translation", "scale", "world_scale", "accepted"),
     [
@@ -428,11 +457,28 @@ def test_confirmed_control_rebuild_retains_ik_and_fk_motion(  # noqa: PLR0915
     active_strip = control.animation_data.nla_tracks.new().strips.new("First control clip", 1, action)
     migration.set_action(active_strip, action, migration.slot_handle(strip))
     original_name = control.name
+    original_constraints = {(bone.name, constraint.name) for bone in body.pose.bones for constraint in bone.constraints}
     expected = {}
     for frame in (1, 3, 5, 8, 10, 23, 30):
         bpy.context.scene.frame_set(frame)
         expected[frame] = {name: skinning(body, name) for name in ("upperarm_l", "hand_l", "index_01_l")}
     assert expected[1] != expected[5]
+    original_file = tmp_path / "Legacy.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(original_file))
+    original_bytes = original_file.read_bytes()
+    backups = []
+    save = migration.save_migration_backup
+
+    def capture_backup():
+        path = save()
+        backups.append(path)
+        assert path.parent == Path(bpy.app.tempdir)
+        with bpy.data.libraries.load(str(path)) as (saved, _):
+            assert action.name in saved.actions
+            assert not any(".Migrated" in name for name in saved.actions)
+        return path
+
+    monkeypatch.setattr(migration, "save_migration_backup", capture_backup)
     if failure:
         from character_dna.utilities.migration import ControlUpgrade
 
@@ -451,30 +497,30 @@ def test_confirmed_control_rebuild_retains_ik_and_fk_motion(  # noqa: PLR0915
             monkeypatch.setattr(
                 ControlUpgrade, "verify", lambda _: (_ for _ in ()).throw(ValueError("Injected failure"))
             )
-        with pytest.raises(ValueError, match="frame.*mm" if failure == "motion" else "Injected failure"):
-            migration.migrate_runtime_data(bpy.context, rebuild_controls=True)
+        with pytest.raises(RuntimeError, match="frame.*mm" if failure == "motion" else "Injected failure"):
+            bpy.ops.character_dna.migrate_legacy_data(rebuild_controls=True)
+        assert len(backups) == 1 and backups[0].is_file()
+        assert migration.recovery_file(bpy.context.scene) == backups[0]
+        assert original_file.read_bytes() == original_bytes and bpy.data.filepath == str(original_file)
         assert instance.control_rig == control
         assert control.animation_data.action is None
         assert body.data == original_data and not body.get("dna_coordinate_version")
         assert not engine.carriers(instance)
         assert set(bpy.data.objects) == original_objects
+        assert {(bone.name, c.name) for bone in body.pose.bones for c in bone.constraints} == original_constraints
         for frame, values in expected.items():
             bpy.context.scene.frame_set(frame)
             for name, matrix in values.items():
                 assert skinning(body, name) == pytest.approx(matrix, abs=3e-5), (frame, name)
         return
-    original_file = tmp_path / "Legacy.blend"
-    bpy.ops.wm.save_as_mainfile(filepath=str(original_file))
-    original_bytes = original_file.read_bytes()
     assert bpy.ops.character_dna.migrate_legacy_data(rebuild_controls=True) == {"FINISHED"}
     assert original_file.read_bytes() == original_bytes
     assert bpy.data.filepath == str(original_file)
-    backups = list(tmp_path.glob("Legacy.pre-migration-*.blend"))
-    assert len(backups) == 1
-    with bpy.data.libraries.load(str(backups[0])) as (saved, _):
-        assert action.name in saved.actions
-        assert not any(".Migrated" in name for name in saved.actions)
+    assert len(backups) == 1 and not backups[0].exists()
+    assert not list(tmp_path.glob("*.pre-migration-*.blend"))
+    assert migration.recovery_file(bpy.context.scene) is None
     assert instance.control_rig.name == original_name
+    assert {(bone.name, c.name) for bone in body.pose.bones for c in bone.constraints} == original_constraints
     assert instance.control_rig["authored_settings"].to_dict() == custom_settings
     assert instance.control_rig.pose.bones["hand_ik.L"]["authored_settings"].to_dict() == custom_settings
     assert instance.control_rig.animation_data.action is None

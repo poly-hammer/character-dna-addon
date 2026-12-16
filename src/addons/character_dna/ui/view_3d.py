@@ -736,6 +736,8 @@ class CHARACTER_DNA_PT_output_buttons_sub_panel(bpy.types.Panel):
 
 
 class CHARACTER_DNA_PT_migrate_legacy_data(bpy.types.Panel):
+    # A new ID lets saved workspaces pick up the new position below Upgrade to Pro.
+    bl_idname = "CHARACTER_DNA_PT_migrate_legacy_data_footer"
     bl_label = "Migrate Legacy Data"
     bl_category = "Character DNA"
     bl_space_type = "VIEW_3D"
@@ -746,18 +748,30 @@ class CHARACTER_DNA_PT_migrate_legacy_data(bpy.types.Panel):
     @classmethod
     def poll(cls, context: "Context") -> bool:
         from ..runtime.ui_refresh import migration_needed
+        from ..utilities.migration import recovery_file
 
-        return migration_needed(context.scene)
+        return migration_needed(context.scene) or bool(recovery_file(context.scene))
 
     def draw(self, context: "Context"):
+        from ..runtime.ui_refresh import migration_needed
+        from ..utilities.migration import recovery_file
+
         if not self.layout:
             return
 
+        if recovery_file(context.scene):
+            box = self.layout.box()
+            box.label(text="Migration failed", icon="ERROR")
+            box.label(text="Recover before closing Blender.")
+            box.operator_context = "INVOKE_DEFAULT"
+            box.operator(f"{ToolInfo.NAME}.open_migration_recovery", icon="FILE_FOLDER")
+        if not migration_needed(context.scene):
+            return
         row = self.layout.row()
         row.alert = True
         row.label(text="Legacy data detected", icon="ERROR")
         row = self.layout.row()
-        row.label(text="You must migrate your .blend file then save it.")
+        row.label(text="Review the result before saving.")
         row = self.layout.row()
         row.scale_y = 1.5
         row.operator_context = "INVOKE_DEFAULT"

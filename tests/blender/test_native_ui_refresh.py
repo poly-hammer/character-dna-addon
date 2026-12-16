@@ -164,6 +164,16 @@ def test_raw_ui_uses_rig_ownership_when_identities_collide(monkeypatch):
         ) == pytest.approx(expected)
 
 
+def test_migration_panel_is_last_in_free_and_pro_sidebars():
+    from character_dna import registration
+    from character_dna.constants import PanelOrder
+    from character_dna.ui import view_3d
+
+    migration = view_3d.CHARACTER_DNA_PT_migrate_legacy_data
+    assert all(migration.bl_order > order for order in PanelOrder if order != PanelOrder.MIGRATE_LEGACY_DATA)
+    assert registration.classes.index(migration) > registration.classes.index(view_3d.CHARACTER_DNA_PT_pro_upsell)
+
+
 def test_migration_panel_defers_validation_until_outside_draw(monkeypatch):
     """Panel polling must never walk the saved output drivers, even on a cache miss."""
     from character_dna import utilities

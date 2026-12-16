@@ -18,6 +18,7 @@ import sys
 import uuid
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field as data_field
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,7 @@ from idprop.types import IDPropertyGroup
 from mathutils import Euler, Matrix, Quaternion
 
 from ..constants import ADDON_IDS, LEGACY_DATA_KEYS, MIGRATABLE_DATA_KEYS, SCALE_FACTOR, ComponentType, ToolInfo
+from ..rig_component import RigComponent
 from .misc import add_rig_instance, get_addon_scene_properties, get_addon_window_manager_properties
 
 
@@ -497,10 +499,11 @@ def preflight_runtime_migration(instances: list[Any], *, rebuild_controls: bool 
             path = _field(instance, f"{component}_dna_file_path")
             if not path or not Path(bpy.path.abspath(path)).is_file():
                 issues.append(
-                    f"{name}: missing {component} DNA file path ({path or 'not set'}); assign an existing .dna"
+                    f"{name}: missing {component} DNA file path ({path or 'not set'}).\n"
+                    f"Set {component.title()} DNA File in Character DNA and try again."
                 )
     if issues:
-        raise ValueError("Cannot migrate rig runtime: " + "; ".join(issues))
+        raise ValueError("Cannot migrate rig runtime.\n" + "\n".join(issues))
 
 
 def migrate_runtime_data(  # noqa: PLR0912
@@ -520,19 +523,30 @@ def migrate_runtime_data(  # noqa: PLR0912
         available, reason = engine.capability()
         if not available:
             raise RuntimeError(reason)
+    recovery = _active_recovery.get()
+    if recovery and any(needs_coordinates(source) and field(source, "control_rig") for source in eligible):
+        recovery.save()
     plans, controls, targets = [], [], []
     success = False
     with preserved_scene(context):
         try:
             for source in eligible:
-                plans.extend(prepare(source, migrate_actions))
-                if needs_coordinates(source) and field(source, "control_rig"):
-                    controls.append(ControlUpgrade.prepare(context, source, migrate_actions))
+                if not needs_coordinates(source):
+                    continue
+                readers = {
+                    component: _reader(source, component)
+                    for component in ("head", "body")
+                    if field(source, component + "_rig") and field(source, component + "_dna_file_path")
+                }
+                plans.extend(prepare(source, migrate_actions, readers))
+                if field(source, "control_rig"):
+                    controls.append(ControlUpgrade.prepare(context, source, migrate_actions, readers))
             migrate_type = migrate_legacy_data(context)
             targets = [instance for instance in properties.rig_instance_list if instance.name in names]
             for control in controls:
                 body_data = next((plan.new_data for plan in plans if plan.rig == control.body), control.body.data)
-                control.stage(body_data)
+                instance = next(instance for instance in targets if instance.name == control.name)
+                control.stage(body_data, instance)
             for plan in plans:
                 plan.apply(migrate_actions)
             for control in controls:
@@ -569,13 +583,74 @@ def migrate_runtime_data(  # noqa: PLR0912
 
 
 def save_migration_backup() -> Path:
-    """Write a uniquely named copy before the user-confirmed control rebuild."""
-    original = Path(bpy.data.filepath) if bpy.data.filepath else Path(bpy.app.tempdir) / "Unsaved.blend"
-    path = original.with_name(f"{original.stem}.pre-migration-{uuid.uuid4().hex[:8]}.blend")
-    result = bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, check_existing=False)
-    if "FINISHED" not in result or not path.is_file():
-        raise OSError("Could not save the pre-migration backup; no rigs were replaced")
+    """Capture unsaved edits in Blender's session directory without changing the working file."""
+    stem = Path(bpy.data.filepath).stem or "Unsaved"
+    path = Path(bpy.app.tempdir) / f"{stem}.pre-migration-{uuid.uuid4().hex}.blend"
+    try:
+        result = bpy.ops.wm.save_as_mainfile(filepath=str(path), copy=True, relative_remap=True, check_existing=False)
+        if "FINISHED" not in result or not path.is_file():
+            raise OSError("Could not create the recovery copy. No rigs were replaced.")
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
     return path
+
+
+@dataclass
+class MigrationRecovery:
+    """One snapshot for the entire operation, including a calling add-on's remaining work."""
+
+    path: Path | None = None
+    failed: bool = False
+
+    def save(self) -> None:
+        if self.path is None:
+            self.path = save_migration_backup()
+
+
+_active_recovery: ContextVar[MigrationRecovery | None] = ContextVar("migration_recovery", default=None)
+_recovery_files: dict[int, list[Path]] = {}
+
+
+def recovery_file(scene: bpy.types.Scene) -> Path | None:
+    """Only offer recovery in the scene where the migration failed."""
+    paths = _recovery_files.get(getattr(scene, "session_uid", 0))
+    return paths[-1] if paths else None
+
+
+@contextmanager
+def migration_recovery(context: Context, report: Any):
+    """Let the outermost operator release the copy only after all migration steps succeed."""
+    active = _active_recovery.get()
+    if active is not None:
+        yield active
+        return
+
+    recovery = MigrationRecovery()
+    scene_id = context.scene.session_uid
+    token = _active_recovery.set(recovery)
+    try:
+        yield recovery
+    except Exception:
+        recovery.failed = True
+        raise
+    finally:
+        _active_recovery.reset(token)
+        if recovery.path is not None:
+            _recovery_files.setdefault(scene_id, []).append(recovery.path)
+        if recovery.failed:
+            if recovery.path is not None:
+                message = "Use Open Recovery Copy in Migrate Legacy Data before closing Blender."
+                report({"WARNING"}, f"{message}\n{recovery.path}" if bpy.app.background else message)
+        else:
+            # A successful retry also releases this scene's previous failed attempts.
+            for path in _recovery_files.pop(scene_id, []):
+                if path == Path(bpy.data.filepath):
+                    continue
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as error:
+                    report({"WARNING"}, f"Migration finished. Could not remove the temporary copy.\n{error}")
 
 
 @contextmanager
@@ -1007,17 +1082,10 @@ class RigUpgrade:
                 bpy.data.actions.remove(action)
 
 
-def prepare(source: Any, migrate_actions: bool) -> list[RigUpgrade]:
-    if not needs_coordinates(source):
-        return []
+def prepare(source: Any, migrate_actions: bool, readers: dict) -> list[RigUpgrade]:
     plans = []
     try:
         drivers = set()
-        readers = {
-            component: _reader(source, component)
-            for component in ("head", "body")
-            if field(source, component + "_rig") and field(source, component + "_dna_file_path")
-        }
         # Head and body share neck/head quaternion input bones.
         for reader in readers.values():
             drivers.update(reader.getRawControlName(i).split(".")[0] for i in range(reader.getRawControlCount()))
@@ -1082,8 +1150,6 @@ def prepare(source: Any, migrate_actions: bool) -> list[RigUpgrade]:
 
 
 def _integration(context: Any, source: Any) -> tuple:
-    if not hasattr(context.scene, "character_assembly"):
-        raise ValueError("Enable Character Assembly for automatic control-rig migration")
     package = next((name for name in sys.modules if name.split(".")[-1] == "character_control_rig"), None)
     props = getattr(context.scene, "character_control_rig", None)
     if not package or props is None:
@@ -1228,9 +1294,24 @@ def _copy_nla(source: Any, destination: Any, copies: dict, migrate: bool) -> Non
         target.lock = track.lock
 
 
+@dataclass(frozen=True)
+class _MigrationComponent(RigComponent):
+    """Sample the canonical meshes without initializing or caching a runtime on the old axes."""
+
+    reader: Any
+
+    @property
+    def dna_reader(self) -> Any:
+        return self.reader
+
+    @property
+    def mesh_index_lookup(self) -> dict[int, bpy.types.Object]:
+        return self.meshes_for_reader(self.reader)
+
+
 @dataclass
 class ControlUpgrade:
-    source: Any
+    readers: dict
     old: Any
     body: Any
     builder: Any
@@ -1250,7 +1331,7 @@ class ControlUpgrade:
     staged_objects: set = data_field(default_factory=set)
 
     @classmethod
-    def prepare(cls, context: Any, source: Any, migrate: bool) -> ControlUpgrade:
+    def prepare(cls, context: Any, source: Any, migrate: bool, readers: dict) -> ControlUpgrade:
         builder, proxy, mappings, constants = _integration(context, source)
         builder.validate_runtime(context)
         old, body = field(source, "control_rig"), field(source, "body_rig")
@@ -1271,10 +1352,7 @@ class ControlUpgrade:
                             f"{old.name}: bake animated/meta NLA strips to Actions before rebuilding controls"
                         )
         plan = cls(
-            {
-                name: field(source, name)
-                for name in ("name", "instance_name", "head_rig", "body_rig", "control_rig", "head_mesh", "body_mesh")
-            },
+            readers,
             old,
             body,
             builder,
@@ -1304,7 +1382,7 @@ class ControlUpgrade:
             plan.close(False)
             raise
 
-    def stage(self, body_data: Any) -> None:  # noqa: PLR0912
+    def stage(self, body_data: Any, instance: Any) -> None:  # noqa: PLR0912
         before = {obj.as_pointer() for obj in bpy.data.objects}
         source_rig = self.body.copy()
         source_rig.data = body_data
@@ -1326,23 +1404,27 @@ class ControlUpgrade:
             if (bone := obj.pose.bones.get(name))
         ]
         # Snap from rest positions, with posed meshes disabled for mesh-based snapping.
-        rigs = [rig for component in ("head", "body") if (rig := field(self.source, component + "_rig"))]
+        rigs = [rig for rig in (instance.head_rig, instance.body_rig) if rig]
         positions = [(rig.data, rig.data.pose_position) for rig in rigs]
         for data, _ in positions:
             data.pose_position = "REST"
         try:
             mappings = self.builder.load_snap_data(self.constants.DEFAULT_CHARACTER)
-            kwargs = {}
-            if self.proxy.snap_bones_to_mesh:
-                kwargs = {
-                    "body_mesh": field(self.source, "body_mesh"),
-                    "head_mesh": field(self.source, "head_mesh"),
-                    "bone_to_vertex_mappings": self.mappings.load_bone_to_vertex_mappings(
-                        self.builder.resource_id, self.constants.DEFAULT_CHARACTER
-                    ),
-                }
             bpy.context.view_layer.update()
-            self.metarig = self.builder.create_metarig(self.namespace, source_rig, mappings, **kwargs)
+            landmarks = None
+            if self.proxy.snap_bones_to_mesh:
+                resolver = importlib.import_module(self.mappings.__package__ + ".landmarks")
+                staging = SimpleNamespace(
+                    component=lambda kind: _MigrationComponent(instance, kind, self.readers.get(kind))
+                )
+                landmarks = resolver.resolve_landmarks(
+                    staging, self.builder.resource_id, self.constants.DEFAULT_CHARACTER
+                )
+            self.metarig = self.builder.create_metarig(
+                self.namespace, source_rig, mappings, mesh_landmarks=landmarks.targets if landmarks else None
+            )
+            if landmarks:
+                landmarks.store(self.metarig)
             self.new = self.builder.generate_control_rig(self.namespace, self.metarig)
             self.metarig = None  # Builders consume their metarig on success.
             if self.new is None:
@@ -1381,17 +1463,20 @@ class ControlUpgrade:
         self.applied = True
         prefix = self.constants.CONSTRAINT_PREFIX
         self.constraints = [
-            (bone, constraint, constraint.mute)
+            (bone, constraint, constraint.name, constraint.mute)
             for bone in self.body.pose.bones
             for constraint in bone.constraints
             if constraint.name.startswith(prefix)
         ]
-        for _, constraint, _ in self.constraints:
+        for _, constraint, _, _ in self.constraints:
+            # Reserve the exact binding names for the new rig. Control Rig looks them up by deform bone.
+            constraint.name = self.namespace
             constraint.mute = True
         mappings = self.mappings.load_source_to_deform_mappings(
             self.builder.resource_id, self.constants.DEFAULT_CHARACTER
         )
-        self.builder.constrain_to_source(self.body, self.new, mappings, self.namespace)
+        if not self.builder.constrain_to_source(self.body, self.new, mappings, self.namespace):
+            raise ValueError(f"{self.name}: rebuilt controls did not bind to the body rig")
 
     def verify(self) -> None:
         for key, expected in self.samples.items():
@@ -1421,14 +1506,14 @@ class ControlUpgrade:
             if score > 1:
                 raise ValueError(
                     f"{key[0].name}: rebuilt control rig changes {name} at frame {frame:g} "
-                    f"({position * 1000:.3f} mm, {math.degrees(angle):.3f} degrees, {scale * 100:.3f}% scale). "
+                    f"({position * 1000:.3f} mm, {math.degrees(angle):.3f} degrees, {scale * 100:.3f}% scale).\n"
                     "Limits: 0.1 mm, 0.1 degrees, 0.01% scale. Original rig and actions retained."
                 )
 
     def rollback(self) -> None:
         if not self.applied:
             return
-        old_constraints = {constraint.as_pointer() for _, constraint, _ in self.constraints}
+        old_constraints = {constraint.as_pointer() for _, constraint, _, _ in self.constraints}
         for bone in self.body.pose.bones:
             for constraint in list(bone.constraints):
                 if (
@@ -1436,24 +1521,21 @@ class ControlUpgrade:
                     and constraint.as_pointer() not in old_constraints
                 ):
                     bone.constraints.remove(constraint)
-        for _, constraint, mute in self.constraints:
-            constraint.mute = mute
+        for _, constraint, name, mute in self.constraints:
+            constraint.name, constraint.mute = name, mute
 
-    def close(self, success: bool) -> None:  # noqa: PLR0912
+    def close(self, success: bool) -> None:
         if success:
             for item in assignments(self.old):
                 if not item.action.library:
                     item.action.use_fake_user = True
-            old_name = self.old.name
-            collections = list(self.old.users_collection)
+            old_name, data_name = self.old.name, self.old.data.name
             for collection in list(self.new.users_collection):
                 collection.objects.unlink(self.new)
-            for collection in collections:
-                collection.objects.link(self.new)
-            # Update assembly attachments, driver targets and the instance pointer
-            # before releasing the superseded control object.
+            # Remap also replaces the old collection memberships. Explicitly linking first
+            # stores the rig twice in the collection and prevents a later append.
             self.old.user_remap(self.new)
-            for bone, constraint, _ in self.constraints:
+            for bone, constraint, _, _ in self.constraints:
                 bone.constraints.remove(constraint)
             collection_name = self.name + "_" + self.constants.CONSTRAINTS_COLLECTION_SUFFIX
             old_collection = bpy.data.collections.get(collection_name)
@@ -1463,10 +1545,9 @@ class ControlUpgrade:
                 bpy.data.collections.remove(old_collection)
             self.builder.remove(None, self.old, None, self.name)
             self.new.name = old_name
+            self.new.data.name = data_name
             self.proxy.metarig = None
-            for collection in bpy.data.collections:
-                if collection.name.startswith(self.namespace + "_"):
-                    collection.name = self.name + collection.name[len(self.namespace) :]
+            self._restore_collections()
         else:
             self.builder.remove(None, self.new, self.metarig, self.namespace)
             # Builders can fail after producing a partial rig. All of these IDs
@@ -1481,3 +1562,19 @@ class ControlUpgrade:
                 bpy.data.collections.remove(collection)
             for action in self.actions.values():
                 bpy.data.actions.remove(action)
+
+    def _restore_collections(self) -> None:
+        """Keep staged bindings and widgets with the character when its collection is appended."""
+        root = bpy.context.scene.collection
+        parent = bpy.data.collections.get(self.name)
+        for collection in list(bpy.data.collections):
+            if not collection.name.startswith(self.namespace + "_"):
+                continue
+            collection.name = self.name + collection.name[len(self.namespace) :]
+            for obj in list(collection.objects):
+                # Rigify prefixes widget names with WGT- before the character name.
+                if self.namespace in obj.name:
+                    obj.name = obj.name.replace(self.namespace, self.name, 1)
+            if parent and collection.name in root.children:
+                parent.children.link(collection)
+                root.children.unlink(collection)

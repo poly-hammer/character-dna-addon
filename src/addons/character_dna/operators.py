@@ -1234,7 +1234,7 @@ class MigrateLegacyData(bpy.types.Operator):
     rebuild_controls: bpy.props.BoolProperty(  # pyright: ignore[reportInvalidTypeForm]
         name="I understand: rebuild the control rig and re-bake animation",
         default=False,
-        description="Save a backup, replace the control rig, and rebake action copies. Custom rig edits may be lost",
+        description="Temporarily back up the scene, replace the control rig and rebake action copies",
         options={"SKIP_SAVE"},
     )
 
@@ -1261,14 +1261,13 @@ class MigrateLegacyData(bpy.types.Operator):
             box = layout.box()
             box.label(text="A body control rig is attached", icon="ERROR")
             if all(migration.control_rebuild_available(context, source) for source in controls):
-                box.label(text="This will save a .blend backup and preserve the original actions,")
-                box.label(text="re-import the DNA rigs, rebuild the controls, then rebake action copies.")
+                box.label(text="The rebuild uses a temporary recovery copy and keeps the original actions.")
                 box.label(text="Custom control-rig edits may be lost. This can be destructive.")
                 box.prop(self, "rebuild_controls")
             else:
                 box.label(text="You must remove the control rig, then run legacy migration")
                 box.label(text="and rebuild the control rig.")
-                box.label(text="Automatic rebuilding requires Character Assembly and Character Control Rig.")
+                box.label(text="Automatic rebuilding requires Character Control Rig and its saved builder settings.")
         actions = migration.action_labels(sources)
         if actions:
             layout.label(text="Would you also like to migrate these assigned actions?")
@@ -1282,19 +1281,12 @@ class MigrateLegacyData(bpy.types.Operator):
 
     def execute(self, context: "Context") -> set[str]:
         try:
-            if self.rebuild_controls:
-                # Reject unavailable integrations/missing DNA before writing a backup.
-                migration.preflight_runtime_migration(
-                    migration.runtime_migration_sources(context),
-                    rebuild_controls=True,
+            with migration.migration_recovery(context, self.report):
+                migrate_type, upgraded, unchanged = migration.migrate_runtime_data(
+                    context,
+                    migrate_actions=self.migrate_actions,
+                    rebuild_controls=self.rebuild_controls,
                 )
-                backup = migration.save_migration_backup()
-                self.report({"INFO"}, f"Pre-migration backup saved: {backup}")
-            migrate_type, upgraded, unchanged = migration.migrate_runtime_data(
-                context,
-                migrate_actions=self.migrate_actions,
-                rebuild_controls=self.rebuild_controls,
-            )
         except (RuntimeError, ValueError, OSError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
@@ -1308,6 +1300,31 @@ class MigrateLegacyData(bpy.types.Operator):
         else:
             self.report({"INFO"}, f"No migration needed; {unchanged} instance(s) unchanged.")
         return {"FINISHED"}
+
+
+class OpenMigrationRecovery(bpy.types.Operator):
+    """Open the temporary scene captured before the failed migration"""
+
+    bl_idname = f"{ToolInfo.NAME}.open_migration_recovery"
+    bl_label = "Open Recovery Copy…"
+    bl_options = {"INTERNAL"}
+
+    def invoke(self, context: "Context", event: bpy.types.Event) -> set[str]:
+        return context.window_manager.invoke_props_dialog(  # pyright: ignore[reportReturnType]
+            self, title="Open the pre-migration scene?", confirm_text="Open Copy", cancel_default=True, width=430
+        )
+
+    def draw(self, context: "Context") -> None:
+        if self.layout:
+            self.layout.label(text="This discards edits made since migration began.", icon="ERROR")
+            self.layout.label(text="Use Save As to keep the recovered file outside the temporary folder.")
+
+    def execute(self, context: "Context") -> set[str]:
+        path = migration.recovery_file(context.scene)
+        if not path or not path.is_file():
+            self.report({"ERROR"}, "The temporary recovery copy is no longer available.")
+            return {"CANCELLED"}
+        return bpy.ops.wm.open_mainfile(filepath=str(path), load_ui=False)
 
 
 class TopologyTypeExportConfirmation:
