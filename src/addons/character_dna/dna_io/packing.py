@@ -456,8 +456,9 @@ def pack_all() -> int:
 def _destination(instance: Any, kind: str, owner: Any, method: str) -> Path:
     if method == "ORIGINAL":
         original = owner.get(_ORIGINAL)
-        path = Path(original if isinstance(original, str) else "")
-        if not path.is_absolute() or path.suffix.lower() != ".dna" or is_working_path(path):
+        # Blender's // prefix is relative, even when pathlib sees a POSIX root or a Windows share.
+        path = Path(original) if isinstance(original, str) and not original.startswith("//") else None
+        if path is None or not path.is_absolute() or path.suffix.lower() != ".dna" or is_working_path(path):
             raise ValueError(f"{instance.name}: invalid original DNA location. Unpack into the project instead.")
         return path
     if not bpy.data.filepath:

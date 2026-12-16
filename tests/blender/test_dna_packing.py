@@ -6,7 +6,8 @@ import subprocess
 import sys
 import textwrap
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from types import SimpleNamespace
 
 import bpy
 import pytest
@@ -180,6 +181,23 @@ def test_unpack_preserves_concurrently_created_file(empty_character_scene, compa
     assert body.read_bytes() == b"another artist's file"
     assert not (folder / "head.dna").exists()
     assert packing.is_packed(instance, "head") and packing.is_packed(instance, "body")
+
+
+@pytest.mark.parametrize(
+    ("path_type", "absolute"),
+    [(PurePosixPath, "/assets/Ada/body.dna"), (PureWindowsPath, r"\\assets\Ada\body.dna")],
+)
+def test_original_destination_distinguishes_blender_paths(monkeypatch, path_type, absolute):
+    """Exercise both path conventions without accessing a filesystem root or network share."""
+    monkeypatch.setattr(packing, "Path", path_type)
+    monkeypatch.setattr(packing, "is_working_path", lambda _path: False)
+    instance = SimpleNamespace(name="Ada")
+    owner = {PACKED_DNA_ORIGINAL: absolute}
+    destination = packing._destination  # pyright: ignore[reportPrivateUsage]
+    assert destination(instance, "body", owner, "ORIGINAL") == path_type(absolute)
+    owner[PACKED_DNA_ORIGINAL] = "//assets/Ada/body.dna"
+    with pytest.raises(ValueError, match="invalid original"):
+        destination(instance, "body", owner, "ORIGINAL")
 
 
 def test_unpack_rejects_untrusted_original_path(empty_character_scene, compact_dna_asset, tmp_path):
