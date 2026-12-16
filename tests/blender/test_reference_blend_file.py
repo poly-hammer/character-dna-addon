@@ -555,7 +555,142 @@ def test_reference_saved_descriptor_accepts_current_runtime(setup_reference_blen
     assert reference.SCHEMA_VERSION == engine.SCHEMA_VERSION
     assert all(carrier["schema_version"] == reference.SCHEMA_VERSION for carrier in descriptor["carriers"])
     assert reference.validate_descriptors(data, ["ada"]) == [descriptor]
+    for kind in ("head", "body"):
+        missing = {**descriptor, f"{kind}_dna_file_path": str(setup_reference_blend_file.parent / "missing.dna")}
+        with pytest.raises(ValueError, match=f"ada: missing {kind} DNA file"):
+            reference.validate_descriptors({"ada": missing}, ["ada"])
     assert before == (setup_reference_blend_file.stat().st_mtime_ns, setup_reference_blend_file.stat().st_size)
+
+
+def _sample_playback(instance):
+    """Compare the work per frame independently of the speed of the CI machine."""
+    bpy.context.scene.frame_set(1)
+    records = {
+        carrier["component"]: engine._records[carrier.as_pointer()]
+        for carrier in engine.carriers(instance)
+        if carrier["component"] in {"head", "body"}
+    }
+    assert set(records) == {"head", "body"}
+    calls = {kind: record["calls"] for kind, record in records.items()}
+    poses = []
+    for frame in (5, 10, 15, 25):
+        bpy.context.scene.frame_set(frame)
+        poses.append((_jaw_matrix(instance), _body_matrix(instance.body_rig, "hand_l")))
+    assert poses[0][0] != poses[1][0] and poses[0][1] != poses[1][1]
+    for kind, record in records.items():
+        assert engine._records[record["carrier"].as_pointer()] is record
+        assert record["calls"] - calls[kind] == len(poses)
+    return [value for pair in poses for matrix in pair for row in matrix for value in row]
+
+
+def test_append_relocated_dna_and_playback(setup_reference_blend_file, tmp_path, monkeypatch, caplog):
+    """Stale paths on portable drivers must never win over the inspected source instance."""
+    from character_dna import utilities
+    from character_dna.runtime import controller
+
+    bpy.ops.wm.open_mainfile(filepath=str(setup_reference_blend_file))
+    source = utilities.get_active_rig_instance()
+    # Reproduce the reported partial LOD0 import without optional meshes or blend shapes.
+    meshes = {
+        obj["ca_dna_mesh_index"]: obj
+        for obj in bpy.context.scene.objects
+        if obj.get("ca_dna_rig") == source.head_rig and obj.get("ca_dna_component") == "head"
+    }
+    bpy.data.batch_remove(ids=[meshes[index] for index in range(3, 9)])
+    source.head_rig.hide_set(True)
+    source.body_rig.hide_set(True)
+    expected = _sample_playback(source)
+    paths = {kind: setup_reference_blend_file.parent / f"{kind}.dna" for kind in ("head", "body")}
+    # One stale path is readable, the other no longer exists on this machine.
+    for carrier in engine.carriers(source):
+        carrier["head_dna_file_path"] = str(TEST_DNA_FOLDER / "ada" / "head.dna")
+        carrier["body_dna_file_path"] = str(tmp_path / "missing" / "body.dna")
+    relocated = tmp_path / "relocated.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(relocated), copy=True)
+    reset_scene()
+    loads = []
+    load = engine._model
+
+    def observe_model(path, body):
+        loads.append(Path(bpy.path.abspath(path)).resolve())
+        return load(path, body)
+
+    monkeypatch.setattr(engine, "_model", observe_model)
+    caplog.clear()
+    try:
+        assert bpy.ops.character_dna.append_or_link_metahuman(
+            filepath=str(relocated), operation_type="APPEND", meta_human_names="ada"
+        ) == {"FINISHED"}
+        instance = utilities.get_active_rig_instance()
+        assert "DNA file not found" not in caplog.text
+        assert set(instance.head_mesh_index_lookup) == set(meshes).difference(range(3, 9))
+        assert instance.head_rig.hide_get() and instance.body_rig.hide_get()
+        carriers = engine.carriers(instance)
+        assert len(carriers) == 3
+        for carrier in carriers:
+            record = engine._records[carrier.as_pointer()]
+            assert record["identity"] == engine.instance_id(instance)
+            assert record["instance"] == instance
+            for kind, path in paths.items():
+                assert Path(carrier[f"{kind}_dna_file_path"]) == path
+        # Simulate the deferred sync that runs after a managed append.
+        controller.reconcile()
+        assert engine.carriers(instance) == carriers
+        assert _sample_playback(instance) == pytest.approx(expected, abs=1e-5)
+        assert sorted(loads) == sorted(paths.values())
+    finally:
+        reset_scene()
+
+
+def test_failed_append_resumes_ordinary_imports(monkeypatch):
+    """Even a nested or interrupted load must restore Blender's usual import handler."""
+    from character_dna.runtime import controller, eyes
+
+    events = []
+    monkeypatch.setattr(engine, "capability", lambda: (True, ""))
+    monkeypatch.setattr(engine, "hydrate", lambda: events.append("hydrate"))
+    monkeypatch.setattr(eyes, "upgrade_loaded", lambda: events.append("eyes"))
+    with pytest.raises(RuntimeError, match="load failed"), controller.staging_append():
+        with controller.staging_append():
+            controller._after_import(None)
+        controller._after_import(None)
+        raise RuntimeError("load failed")
+    assert not events
+    controller._after_import(None)
+    assert events == ["hydrate", "eyes"]
+
+
+def test_append_preserves_lod_and_custom_visibility(tmp_path):
+    from character_dna.utilities import reference
+
+    reset_scene()
+    try:
+        root = bpy.data.collections.new("Wardrobe")
+        bpy.context.scene.collection.children.link(root)
+        for name in ("Wardrobe_head_lod0_mesh", "Wardrobe_head_lod2_mesh", "Wardrobe_coat", "Wardrobe_proxy"):
+            root.objects.link(bpy.data.objects.new(name, bpy.data.meshes.new(name)))
+        bpy.context.view_layer.update()
+        root.objects["Wardrobe_head_lod0_mesh"].hide_set(True)
+        root.objects["Wardrobe_proxy"].hide_set(True)
+        descriptor = reference.describe_instance(
+            bpy.context.scene, "character_dna", {"name": root.name, "view_options": {"active_lod": 2}}
+        )
+        source = tmp_path / "wardrobe.blend"
+        bpy.data.libraries.write(str(source), {root})
+        reset_scene()
+        # Blender will rename the incoming proxy. Visibility belongs to its ID.
+        existing = bpy.data.objects.new("Wardrobe_proxy", None)
+        bpy.context.scene.collection.objects.link(existing)
+        (instance,) = reference.import_characters(bpy.context, str(source), [descriptor], "APPEND", False)
+        imported = instance["reference_root"].objects
+        assert instance.view_options.active_lod == "lod2"
+        assert imported["Wardrobe_head_lod0_mesh"].hide_get()
+        assert not imported["Wardrobe_head_lod2_mesh"].hide_get()
+        assert not imported["Wardrobe_coat"].hide_get()
+        assert imported["Wardrobe_proxy.001"].hide_get()
+        assert not existing.hide_get()
+    finally:
+        reset_scene()
 
 
 @pytest.mark.parametrize("mode", ["APPEND", "LINK", "EDITABLE_LINK"])

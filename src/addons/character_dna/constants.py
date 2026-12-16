@@ -46,8 +46,8 @@ class PanelOrder(IntEnum):
     BEHAVIOR_VIEWER = 85
     BACKUP_MANAGER = 90
     OUTPUT = 100
-    MIGRATE_LEGACY_DATA = 110
     PRO_UPSELL = 120
+    MIGRATE_LEGACY_DATA = 1000
 
 
 Axis = Literal["X", "Y", "Z"]

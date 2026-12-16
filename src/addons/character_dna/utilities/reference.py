@@ -4,6 +4,7 @@ import hashlib
 
 from array import array
 from collections.abc import Iterable
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -187,7 +188,8 @@ def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa:
         for child in layer.children:
             collect_layers(child)
 
-    collect_layers(scene.view_layers[0].layer_collection)
+    view_layer = scene.view_layers[0]
+    collect_layers(view_layer.layer_collection)
 
     def collection_data(collection: Any) -> dict:
         layer = layers.get(collection)
@@ -209,8 +211,16 @@ def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa:
         "scene": scene.name,
         "edition": edition,
         "native_runtime_id": identity,
+        "dna_shape_name_version": instance.get("dna_shape_name_version", 0),
         "pointers": {field: _identity(owner) for field, owner in pointers.items()},
         "objects": [{"id": _identity(owner), "name": owner.name} for owner in sorted(objects, key=_identity)],
+        # Object-only loads preserve the monitor flag, but the Outliner eye
+        # (including LOD choices) lives on the view-layer base.
+        "hidden_objects": [
+            _identity(owner)
+            for owner in view_layer.objects
+            if owner in objects and owner.hide_get(view_layer=view_layer)
+        ],
         "collections": collection_data(root) if root else None,
         "dependencies": [_identity(owner) for owner in objects - members],
         "materials": [
@@ -625,6 +635,18 @@ def _restore_layer_visibility(view_layer: Any, root: Any, descriptor: dict) -> N
     find(view_layer.layer_collection)
 
 
+def _restore_object_visibility(view_layer: Any, descriptor: dict, objects: dict) -> None:
+    """Restore per-object hides on the imported bases, skipping excluded objects and widgets."""
+    hidden = descriptor.get("hidden_objects", ())
+    if not hidden:
+        return
+    layer_objects = set(view_layer.objects)
+    for identity in hidden:
+        owner = objects[identity]
+        if owner in layer_objects:
+            owner.hide_set(True, view_layer=view_layer)
+
+
 def _load_objects(file_path: str, descriptors: list[dict], link: bool, relative: bool) -> dict:
     entries = {item["id"]: item["name"] for descriptor in descriptors for item in descriptor["objects"]}
     if len(set(entries.values())) != len(entries):
@@ -644,7 +666,7 @@ def import_characters(  # noqa: PLR0912, PLR0915
 ) -> list:
     """Stage object-only references, adopt saved drivers, and roll back only new IDs."""
     from .. import utilities
-    from ..runtime import controller, engine
+    from ..runtime import controller, engine, eyes
 
     for api in ("binding_issues", "adopt", "release_records"):
         if not callable(getattr(engine, api, None)):
@@ -655,7 +677,10 @@ def import_characters(  # noqa: PLR0912, PLR0915
     previous_faces = [instance.face_board for instance in properties.rig_instance_list if instance.face_board]
     instances = []
     try:
-        loaded = _load_objects(file_path, descriptors, mode != "APPEND", relative)
+        # Blender fires blend_import_post inside libraries.load, before we
+        # can assign the validated paths or the new character identity.
+        with controller.staging_append() if mode == "APPEND" else nullcontext():
+            loaded = _load_objects(file_path, descriptors, mode != "APPEND", relative)
         unexpected = [
             owner
             for owner in set(bpy.data.user_map()) - before
@@ -677,6 +702,10 @@ def import_characters(  # noqa: PLR0912, PLR0915
             instance["reference_source"] = file_path
             identity = uuid4().hex if mode != "LINK" else descriptor["native_runtime_id"]
             instance["native_runtime_id"] = identity
+            if mode == "APPEND":
+                # Do not force a full driver rebuild on the first deferred
+                # sync for a source that already migrated its shape names.
+                instance["dna_shape_name_version"] = descriptor.get("dna_shape_name_version", 0)
             for field in _OBJECT_FIELDS:
                 owner = objects.get(descriptor["pointers"].get(field))
                 if owner is not None:
@@ -697,6 +726,8 @@ def import_characters(  # noqa: PLR0912, PLR0915
             instance.output["folder_path"] = descriptor["output_folder_path"]
             for flag in _FLAGS:
                 instance[flag] = descriptor["settings"][flag]
+            # Restore the authored visibility below. The LOD setter would
+            # overwrite manual hides and affect unrelated name-matched meshes.
             instance.view_options["active_lod"] = descriptor["settings"]["active_lod"]
             if mode != "LINK":
                 for item in descriptor["carriers"]:
@@ -708,13 +739,18 @@ def import_characters(  # noqa: PLR0912, PLR0915
             issues = engine.binding_issues(instance)
             if issues:
                 raise ValueError("; ".join(issues))
+            if mode == "APPEND":
+                engine.prepare_appended_bindings(instance)
             count = engine.adopt(instance)
             if count != len(descriptor["carriers"]):
                 raise ValueError(f"Adopted {count} of {len(descriptor['carriers'])} saved native carriers")
             if mode == "APPEND":
+                eyes.install(instance.face_board)
                 with controller.preserve_bindings():
                     instance.initialize()
             _restore_layer_visibility(context.view_layer, root, descriptor)
+            if mode == "APPEND":
+                _restore_object_visibility(context.view_layer, descriptor, objects)
         context.view_layer.update()
     except Exception:
         for instance in instances:
