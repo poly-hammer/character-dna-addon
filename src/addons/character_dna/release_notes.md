@@ -7,7 +7,7 @@
 * Added **Pack DNA Files** and **Unpack DNA Files** to **File → External Data**
 * Head Texture Logic now has a **Normal Format** menu between the color and normal inputs. It defaults to DirectX and also supports OpenGL.
 * Added support for alternative animated mask atlas textures in Texture Logic Node
-* Added `Build Control Rig` option to import UI when importing a body.dna file. Note: This only is available if you have the Character Control Rig Addon installed.
+* Added **Control Rig** and a framework selector to the DNA import dialog when importing a body with Character Control Rig enabled.
 
 ## Patch Changes
 

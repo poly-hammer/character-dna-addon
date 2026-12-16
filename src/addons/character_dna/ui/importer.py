@@ -168,13 +168,13 @@ class CHARACTER_DNA_EXTRAS_PT_panel(bpy.types.Panel):
             row.enabled = has_body_file
             row.prop(operator, "include_body")
         if imports_body(kind, operator.include_body, has_body_file) and control_rig_integration.get_api(context):
-            column = layout.column()
-            column.enabled = operator.import_mesh and operator.import_bones
-            column.prop(operator, "build_control_rig")
-            row = column.row()
-            row.enabled = operator.build_control_rig
-            row.prop(operator, "control_rig_type")
-            if not column.enabled:
+            row = layout.row(align=True)
+            row.enabled = operator.import_mesh and operator.import_bones
+            row.prop(operator, "build_control_rig")
+            framework = row.row(align=True)
+            framework.enabled = operator.build_control_rig
+            framework.prop(operator, "control_rig_type", text="")
+            if not row.enabled:
                 layout.label(text="Enable Mesh and Bones to build.", icon="INFO")
         if kind == "head":
             row = layout.row()

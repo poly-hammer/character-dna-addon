@@ -12,15 +12,18 @@ from character_dna.ui import importer
 
 
 class PanelLayout:
-    def __init__(self, fields, parent=None):
+    def __init__(self, fields, parent=None, kind="root"):
         self.fields = fields
         self.parent = parent
+        self.kind = kind
+        self.controls = parent.controls if parent else {}
         self.enabled = True
 
-    def row(self):
-        return PanelLayout(self.fields, self)
+    def row(self, **options):
+        return PanelLayout(self.fields, self, "row")
 
-    column = row
+    def column(self, **options):
+        return PanelLayout(self.fields, self, "column")
 
     def prop(self, operator, field, **options):
         enabled = self.enabled
@@ -29,6 +32,7 @@ class PanelLayout:
             enabled &= parent.enabled
             parent = parent.parent
         self.fields[field] = enabled
+        self.controls[field] = (self, options)
 
     def label(self, **options):
         pass
@@ -77,6 +81,13 @@ def test_import_panel_rig_controls(
     try:
         importer.CHARACTER_DNA_EXTRAS_PT_panel.draw(panel, context)
         assert [fields[name] for name in ("build_control_rig", "control_rig_type") if name in fields] == expected
+        if expected:
+            toggle, options = panel.layout.controls["build_control_rig"]
+            framework, enum_options = panel.layout.controls["control_rig_type"]
+            props = bpy.ops.character_dna.import_dna.get_rna_type().properties
+            assert options.get("text", props["build_control_rig"].name) == "Control Rig"
+            assert toggle.kind == "row" and framework.parent is toggle
+            assert enum_options["text"] == ""
         if expected and kind == "head":
             assert list(fields)[:4] == ["include_body", "build_control_rig", "control_rig_type", "reuse_face_board"]
     finally:

@@ -977,7 +977,7 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
     filename_ext = ".dna"
 
     build_control_rig: bpy.props.BoolProperty(
-        name="Build Control Rig",
+        name="Control Rig",
         description="Generate and bind a control rig for the imported body",
         default=False,
         options={"SKIP_SAVE"},
@@ -1084,7 +1084,7 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
                 self.report(
                     {"WARNING"},
                     f'Import cancelled. "{name}" already has a control rig. Remove it first, or turn off '
-                    "Build Control Rig to perform a normal DNA reimport.",
+                    "Control Rig to perform a normal DNA reimport.",
                 )
                 return {"CANCELLED"}
             if combined_path:
