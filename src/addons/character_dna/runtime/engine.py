@@ -549,7 +549,10 @@ def make_record(carrier: Any, instance: Any = None, *, prepared_model: tuple | N
 
     validate_rig_basis(carrier["rig"])
     if prepared_model is None:
-        model = _model(getattr(instance, f"{component}_dna_file_path"), component == "body")
+        from ..dna_io.packing import resolve_carrier_path
+
+        path = resolve_carrier_path(carrier["rig"], component, getattr(instance, f"{component}_dna_file_path"))
+        model = _model(path, component == "body")
         info = _module.describe(_module.create_session(model))
     else:
         # Installation already hashed and loaded this exact immutable model.
@@ -800,6 +803,33 @@ def install(instance: Any) -> None:  # noqa: PLR0912, PLR0915
         raise
 
 
+def _in_view_layer(record: dict, graph: Any) -> bool:
+    """A linked collection can be present through an Empty instead of its individual objects."""
+    carrier = record["carrier"]
+    objects = graph.view_layer.objects
+    if objects.get(carrier.name) == carrier:
+        return True
+    if not carrier.library:
+        return False
+    # Cache names and IDs only. Recheck layer membership so exclusion and
+    # reassignment stop evaluation without requiring a depsgraph handler.
+    key = graph.as_pointer()
+    instances = record.setdefault("instancers", {})
+    if key in instances:
+        name, uid = instances[key]
+        obj = objects.get(name)
+        collection = obj.instance_collection if obj and obj.instance_type == "COLLECTION" else None
+        if collection and collection.session_uid == uid:
+            return True
+        del instances[key]
+    for obj in objects:
+        collection = obj.instance_collection
+        if obj.instance_type == "COLLECTION" and collection and collection.all_objects.get(carrier.name) == carrier:
+            instances[key] = (obj.name, collection.session_uid)
+            return True
+    return False
+
+
 def solve(owner: Any, graph: Any) -> float:
     """Publish only the current evaluated carrier buffer, never original scene IDs."""
     from .frame import buffers, capture
@@ -815,7 +845,7 @@ def solve(owner: Any, graph: Any) -> float:
     try:
         if not owner.is_evaluated or owner == record["carrier"]:
             raise RuntimeError("Native output publication requires evaluated carrier storage")
-        if graph.view_layer.objects.get(original.name) != original:
+        if not _in_view_layer(record, graph):
             return float(owner.get("epoch", 0.0))
         instance = _resolve_instance(record["carrier"], graph.scene)
         component = record["component"]

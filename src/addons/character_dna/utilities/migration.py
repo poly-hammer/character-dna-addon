@@ -1434,7 +1434,12 @@ class ControlUpgrade:
             self.new.parent_bone = self.old.parent_bone
             self.new.matrix_parent_inverse = self.old.matrix_parent_inverse.copy()
             self.new.matrix_world = self.old.matrix_world.copy()
-            _copy_custom_properties(self.old, self.new, exclude=frozenset({"rig_id"}))
+            # Rigify attached a fresh backup to the replacement. Copying the old Text pointer
+            # would orphan the new backup and give the rebuilt rig the previous rig's UI.
+            exclude = {"rig_id"}
+            if self.builder.resource_id == "rigify":
+                exclude.add("rig_ui")
+            _copy_custom_properties(self.old, self.new, exclude=frozenset(exclude))
             _restore_pose(self.new, self.state)
             for bone in self.old.pose.bones:
                 target = self.new.pose.bones.get(bone.name)

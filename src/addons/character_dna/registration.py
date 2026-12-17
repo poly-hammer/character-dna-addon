@@ -21,6 +21,8 @@ classes = [
     operators.ImportCharacterDna,
     operators.DNA_FH_import_dna,
     operators.AppendOrLinkCharacter,
+    operators.PackDNAFiles,
+    operators.UnpackDNAFiles,
     operators.ImportFaceBoardAnimation,
     operators.ImportComponentAnimation,
     operators.ConfirmAnimationImport,
@@ -108,6 +110,7 @@ def register():
 
         # add menu items
         menus.add_dna_import_menu()
+        menus.add_dna_packing_menu()
         menus.add_rig_logic_texture_node_menu()
 
         # start the optional Pro editor runtime services (toast overlay, worker cleanup)
@@ -160,6 +163,7 @@ def unregister():
 
         # remove menu items
         menus.remove_dna_import_menu()
+        menus.remove_dna_packing_menu()
         menus.remove_rig_logic_texture_node_menu()
 
         # unregister the optional Pro editor classes (no-op in the free edition)

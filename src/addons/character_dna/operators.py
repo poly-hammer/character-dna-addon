@@ -250,6 +250,90 @@ class AppendOrLinkCharacter(bpy.types.Operator, importer.LinkAppendCharacterImpo
         return {"FINISHED"}
 
 
+class PackDNAFiles(bpy.types.Operator):
+    """Embed the DNA files of all local characters in this .blend on the next save"""
+
+    bl_idname = f"{ToolInfo.NAME}.pack_dna_files"
+    bl_label = "Pack DNA Files"
+    bl_options = {"UNDO"}
+
+    def execute(self, context: "Context") -> set[str]:
+        from .dna_io import packing
+
+        try:
+            count = packing.pack_all()
+        except (OSError, RuntimeError, ValueError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        if not count:
+            self.report({"INFO"}, "No local DNA files need packing.")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Packed {count} DNA file{'s' if count != 1 else ''}. Save the .blend to keep the data.")
+        return {"FINISHED"}
+
+
+class UnpackDNAFiles(bpy.types.Operator):
+    """Write packed DNA files to disk and reconnect local characters to those files"""
+
+    bl_idname = f"{ToolInfo.NAME}.unpack_dna_files"
+    bl_label = "Unpack DNA Files"
+    bl_options = {"UNDO"}
+
+    method: bpy.props.EnumProperty(  # pyright: ignore[reportInvalidTypeForm]
+        name="Destination",
+        items=[
+            ("LOCAL", "Project Folder", "Write to a DNA folder beside the saved .blend, grouped by character"),
+            ("ORIGINAL", "Original Locations", "Write to the paths recorded when the files were packed"),
+        ],
+        default="LOCAL",
+        options={"SKIP_SAVE"},
+    )
+    overwrite: bpy.props.BoolProperty(  # pyright: ignore[reportInvalidTypeForm]
+        name="Overwrite Existing Files",
+        description="Replace different DNA files at the destination. Undo cannot restore overwritten files",
+        default=False,
+        options={"SKIP_SAVE"},
+    )
+
+    def invoke(self, context: "Context", event: bpy.types.Event) -> set[str]:
+        self.method = "LOCAL"
+        self.overwrite = False
+        return context.window_manager.invoke_props_dialog(  # pyright: ignore[reportReturnType]
+            self, width=420, confirm_text="Unpack"
+        )
+
+    def draw(self, context: "Context") -> None:
+        layout = self.layout
+        if not layout:
+            return
+        layout.prop(self, "method")
+        if self.method == "ORIGINAL":
+            layout.label(text="Original paths can write outside this project.", icon="ERROR")
+        elif bpy.data.filepath:
+            layout.label(text="//DNA/<character>/", icon="FILE_FOLDER")
+        else:
+            layout.label(text="Save the .blend before unpacking to its folder.", icon="INFO")
+        layout.prop(self, "overwrite")
+        if self.overwrite:
+            layout.label(text="Undo cannot restore overwritten files.", icon="ERROR")
+
+    def execute(self, context: "Context") -> set[str]:
+        from .dna_io import packing
+
+        try:
+            count = packing.unpack_all(method=self.method, overwrite=self.overwrite)
+        except (OSError, RuntimeError, ValueError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        if not count:
+            self.report({"INFO"}, "No local DNA files need unpacking.")
+            return {"CANCELLED"}
+        self.report(
+            {"INFO"}, f"Unpacked {count} DNA file{'s' if count != 1 else ''}. Save the .blend to keep the paths."
+        )
+        return {"FINISHED"}
+
+
 class ImportAnimationBase(bpy.types.Operator):
     filename_ext = ".fbx"
 
@@ -893,7 +977,7 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
     filename_ext = ".dna"
 
     build_control_rig: bpy.props.BoolProperty(
-        name="Build Control Rig",
+        name="Control Rig",
         description="Generate and bind a control rig for the imported body",
         default=False,
         options={"SKIP_SAVE"},
@@ -935,6 +1019,18 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         else:
             if warning:
                 self.report({"WARNING"}, warning)
+
+    @staticmethod
+    def _check_packed_target(context: "Context", path: Path, combined: bool) -> None:
+        """Reimport can replace the objects that own the only packed copy."""
+        from .dna_io import packing
+        from .dna_io.document import document_name
+
+        instances = utilities.get_addon_scene_properties(context).rig_instance_list
+        if any(packing.is_packed(instance, kind) for instance in instances for kind in ("head", "body")):
+            existing = instances.get(import_instance_name(path, document_name(path) if combined else None))
+            if existing and any(packing.is_packed(existing, kind) for kind in ("head", "body")):
+                raise ValueError(f'Unpack DNA Files before reimporting "{existing.name}".')
 
     def _bound_import_target(self, context: "Context", path: Path, combined: bool) -> str | None:
         instances = utilities.get_addon_scene_properties(context).rig_instance_list
@@ -983,11 +1079,12 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         document_name = None
         request_rig = self.build_control_rig and self.properties.import_mesh and self.properties.import_bones
         try:
+            self._check_packed_target(context, file_path, combined_path is not None)
             if request_rig and (name := self._bound_import_target(context, file_path, combined_path is not None)):
                 self.report(
                     {"WARNING"},
                     f'Import cancelled. "{name}" already has a control rig. Remove it first, or turn off '
-                    "Build Control Rig to perform a normal DNA reimport.",
+                    "Control Rig to perform a normal DNA reimport.",
                 )
                 return {"CANCELLED"}
             if combined_path:
@@ -1717,6 +1814,24 @@ class DuplicateRigInstance(bpy.types.Operator):
 
     from .runtime.controller import native_scene_operation
 
+    def _packed_conflict(self, context: "Context", instance: "RigInstance", new_folder: Path) -> str:
+        from .dna_io import document, packing
+
+        existing = utilities.get_addon_scene_properties(context).rig_instance_list.get(self.new_name)
+        if existing and any(packing.is_packed(existing, kind) for kind in document.PARTITIONS):
+            return "Choose a different name to avoid replacing a packed character."
+        for kind in document.PARTITIONS:
+            if packing.is_packed(instance, kind):
+                source = Path(packing.original_path(instance, kind)).resolve()
+                destination = (new_folder / self.new_name / f"{kind}.dna").resolve()
+                if destination == source or packing.is_working_path(destination):
+                    return "Choose a different folder to avoid overwriting the source DNA."
+                try:
+                    document.validate_write(Path(bpy.path.abspath(instance.component(kind).dna_file_path)))
+                except (ValueError, OSError) as error:
+                    return str(error)
+        return ""
+
     def execute(self, context: "Context") -> set[str]:
         instance = callbacks.get_active_rig_instance()
         if instance is None:
@@ -1742,6 +1857,10 @@ class DuplicateRigInstance(bpy.types.Operator):
             self.report({"ERROR"}, f"Folder not found: {new_folder}")
             return {"CANCELLED"}
 
+        if conflict := self._packed_conflict(context, instance, new_folder):
+            self.report({"ERROR"}, conflict)
+            return {"CANCELLED"}
+
         return self._duplicate(context)
 
     @native_scene_operation
@@ -1754,6 +1873,14 @@ class DuplicateRigInstance(bpy.types.Operator):
             # invalidate all existing Python wrappers to items in the collection, causing
             # access violations when reading properties from the stale reference.
             instance_name = instance.name
+
+            def copy_name(obj: bpy.types.Object) -> str:
+                # Combined files use detached DNA_working_* views. The copy
+                # helpers remove any existing object with the target name.
+                name = obj.get("dna_source_name", obj.name)
+                result = utilities.replace_instance_prefix(name, instance_name, self.new_name)
+                return f"{self.new_name}_{name}" if result == name else result
+
             for component_type, mesh_object, rig_object in [
                 ("body", instance.body_mesh, instance.body_rig),
                 ("head", instance.head_mesh, instance.head_rig),
@@ -1766,15 +1893,13 @@ class DuplicateRigInstance(bpy.types.Operator):
                         break
                     new_mesh_object = utilities.copy_mesh(
                         mesh_object=mesh_object,
-                        new_mesh_name=utilities.replace_instance_prefix(mesh_object.name, instance.name, self.new_name),
+                        new_mesh_name=copy_name(mesh_object),
                         modifiers=False,
                         materials=True,
                     )
                     new_rig_object = utilities.copy_armature(
                         armature_object=rig_object,
-                        new_armature_name=utilities.replace_instance_prefix(
-                            rig_object.name, instance.name, self.new_name
-                        ),
+                        new_armature_name=copy_name(rig_object),
                     )
                     # move the new rig to the right collection
                     utilities.move_to_collection(
@@ -1806,7 +1931,8 @@ class DuplicateRigInstance(bpy.types.Operator):
                             texture_logic_node.node_tree = texture_logic_node_tree_copy
 
                     # match the hide state of the original
-                    new_mesh_object.hide_set(mesh_object.hide_get())
+                    if mesh_object.name in context.view_layer.objects:
+                        new_mesh_object.hide_set(mesh_object.hide_get())
                     new_rig_object.hide_set(rig_object.hide_get())
 
                     # assign the rig to the duplicated mesh
@@ -1822,9 +1948,7 @@ class DuplicateRigInstance(bpy.types.Operator):
 
                             new_extra_mesh_object = utilities.copy_mesh(
                                 mesh_object=item.scene_object,
-                                new_mesh_name=utilities.replace_instance_prefix(
-                                    item.scene_object.name, instance.name, self.new_name
-                                ),
+                                new_mesh_name=copy_name(item.scene_object),
                                 modifiers=False,
                                 materials=True,
                             )
@@ -1855,7 +1979,8 @@ class DuplicateRigInstance(bpy.types.Operator):
                             new_extra_mesh_object.parent = new_rig_object
 
                             # match the hide state of the original
-                            new_extra_mesh_object.hide_set(item.scene_object.hide_get())
+                            if item.scene_object.name in context.view_layer.objects:
+                                new_extra_mesh_object.hide_set(item.scene_object.hide_get())
                             new_extra_mesh_object.hide_viewport = item.scene_object.hide_viewport
 
                             # duplicate the extra mesh's materials
@@ -1903,13 +2028,13 @@ class DuplicateRigInstance(bpy.types.Operator):
                         and instance.head_dna_file_path
                         and Path(bpy.path.abspath(instance.head_dna_file_path)).exists()
                     ):
-                        shutil.copy(instance.head_dna_file_path, new_dna_file_path)
+                        shutil.copy(bpy.path.abspath(instance.head_dna_file_path), new_dna_file_path)
                     if (
                         component_type == "body"
                         and instance.body_dna_file_path
                         and Path(bpy.path.abspath(instance.body_dna_file_path)).exists()
                     ):
-                        shutil.copy(instance.body_dna_file_path, new_dna_file_path)
+                        shutil.copy(bpy.path.abspath(instance.body_dna_file_path), new_dna_file_path)
 
                     # add the duplicated instance to the list if it doesn't already exist
                     for _rig_instance in addon_scene_properties.rig_instance_list:

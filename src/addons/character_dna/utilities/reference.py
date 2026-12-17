@@ -1,6 +1,7 @@
 """Object-scoped import of persisted Character DNA references."""
 
 import hashlib
+import re
 
 from array import array
 from collections.abc import Iterable
@@ -13,6 +14,9 @@ import bpy
 
 
 SCHEMA_VERSION = 3
+PACKED_DNA_KEY = "character_dna_packed"
+PACKED_DNA_ORIGINAL = "character_dna_original_path"
+PACKED_DNA_SCHEMA = 1
 MIGRATION_MESSAGE = (
     "Legacy data detected. Please open the source file, run Migrate Legacy Data, save then retry appending/linking"
 )
@@ -32,6 +36,49 @@ _FLAGS = (
 
 class LegacyDataError(ValueError):
     """Identify migration failures so the UI can report one actionable message."""
+
+
+def _valid_digest(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def packed_digest(owner: Any, component: str) -> str | None:
+    """Check stored metadata without copying the binary payload into the standalone inspector."""
+    if owner is None or (PACKED_DNA_KEY not in owner and not owner.get(PACKED_DNA_ORIGINAL)):
+        return None
+    block = owner.get(PACKED_DNA_KEY)
+    if (
+        not isinstance(block, bpy.types.Text)
+        or block.get("schema_version") != PACKED_DNA_SCHEMA
+        or block.get("kind") not in (component, "combined")
+        or type(block.get("size")) is not int
+        or block["size"] <= 0
+        or "payload" not in block
+        or not _valid_digest(block.get("sha256"))
+    ):
+        raise ValueError(f"{owner.name}: invalid packed {component} DNA metadata")
+    return block["sha256"]
+
+
+def _describe_dna(instance: Any, pointers: dict) -> dict:
+    data = {}
+    for component in ("head", "body"):
+        path = instance.get(f"{component}_dna_file_path", "")
+        owner = pointers[f"{component}_rig"] or pointers[f"{component}_mesh"]
+        try:
+            digest = packed_digest(owner, component)
+        except ValueError as error:
+            # Report a packing error only if this character is selected.
+            data["packing_error"] = str(error)
+        else:
+            if digest:
+                data.setdefault("packed_dna", {})[component] = digest
+                # SDK working paths are private to the source session.
+                path = ""
+        data[f"{component}_dna_file_path"] = (
+            bpy.path.abspath(path, library=owner.library if owner else None) if path else ""
+        )
+    return data
 
 
 def resolve_output_target(carrier: Any, target: Any) -> tuple[Any, str]:
@@ -114,6 +161,33 @@ def _remap_assembly(value: Any, objects: dict) -> Any:
     return value
 
 
+def _packed_surfaces(instance: Any, pointers: dict, root: Any, members: set) -> tuple[dict, dict]:
+    """Recognize only a combined document's own detached, canonical source meshes."""
+    surfaces, archives = {}, {}
+    if root is None or not any(
+        rig and isinstance(block := rig.get(PACKED_DNA_KEY), bpy.types.Text) and block.get("kind") == "combined"
+        for rig in (pointers["head_rig"], pointers["body_rig"])
+    ):
+        return surfaces, archives
+    hierarchy = {root, *root.children_recursive}
+    registry = instance.get("dna_merged_surfaces") or {"0": instance.get("dna_merge_proxy")}
+    for lod, proxy in registry.items():
+        if proxy not in members:
+            continue
+        surfaces[lod] = _identity(proxy)
+        for kind in ("head", "body"):
+            source = proxy.get(f"dna_merge_{kind}")
+            if (
+                isinstance(source, bpy.types.Object)
+                and source.get("dna_working_source")
+                and source.get("ca_dna_component") == kind
+                and source.get("ca_dna_rig") == pointers[f"{kind}_rig"]
+                and not source.users_scene
+            ):
+                archives[source] = [item for item in source.get("dna_source_collections", ()) if item in hierarchy]
+    return surfaces, archives
+
+
 def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa: PLR0912
     """Describe saved ID properties without registering or initializing the addon."""
     name = instance.get("name") or instance.get("instance_name")
@@ -130,6 +204,7 @@ def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa:
             if not hasattr(owner, "keys") or len(owner.keys()):
                 issues.append(f"Invalid saved pointer: {field}")
             pointers[field] = None
+    surfaces, archives = _packed_surfaces(instance, pointers, root, members)
     dependencies = _dependencies()
     pending = list(members | {owner for owner in pointers.values() if isinstance(owner, bpy.types.ID)})
     reachable = set()
@@ -140,7 +215,8 @@ def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa:
         reachable.add(owner)
         for dependency in dependencies.get(owner, ()):
             if isinstance(dependency, (bpy.types.Scene, bpy.types.Collection)):
-                issues.append(f"Unsupported scene/collection dependency: {owner.name} -> {dependency.name}")
+                if dependency not in archives.get(owner, ()):
+                    issues.append(f"Unsupported scene/collection dependency: {owner.name} -> {dependency.name}")
             else:
                 pending.append(dependency)
     objects = {owner for owner in reachable if isinstance(owner, bpy.types.Object)}
@@ -222,7 +298,11 @@ def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa:
             if owner in objects and owner.hide_get(view_layer=view_layer)
         ],
         "collections": collection_data(root) if root else None,
-        "dependencies": [_identity(owner) for owner in objects - members],
+        "dependencies": [_identity(owner) for owner in objects - members - archives.keys()],
+        "merged_surfaces": surfaces,
+        "source_collections": {
+            _identity(owner): [_identity(item) for item in items] for owner, items in archives.items()
+        },
         "materials": [
             {
                 "id": _identity(owner),
@@ -249,13 +329,8 @@ def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa:
         "assembly": _assembly_metadata(scene, instance),
         "issues": sorted(set(issues)),
         "output_folder_path": instance.get("output_folder_path") or instance.get("output", {}).get("folder_path", ""),
+        **_describe_dna(instance, pointers),
     }
-    for component in ("head", "body"):
-        path = instance.get(f"{component}_dna_file_path", "")
-        rig = pointers[f"{component}_rig"]
-        data[f"{component}_dna_file_path"] = (
-            bpy.path.abspath(path, library=rig.library if rig else None) if path else ""
-        )
     return data
 
 
@@ -266,6 +341,8 @@ def validate_descriptors(data: dict, names: list[str]) -> list[dict]:
         descriptor = data.get(name)
         if descriptor is None:
             raise ValueError(f"Character not found in source: {name}")
+        if descriptor.get("packing_error"):
+            raise ValueError(descriptor["packing_error"])
         issues = descriptor.get("issues", [])
         if descriptor.get("schema_version") != SCHEMA_VERSION or issues:
             details = "; ".join(issues) or "Missing portable runtime descriptor"
@@ -279,8 +356,12 @@ def validate_descriptors(data: dict, names: list[str]) -> list[dict]:
             pointer = descriptor["pointers"].get(field)
             if pointer is not None and pointer not in objects:
                 raise ValueError(f"{name}: unresolved saved pointer {field}")
+        packed = descriptor.get("packed_dna", {})
         for component in ("head", "body"):
-            if descriptor["pointers"].get(f"{component}_rig"):
+            if component in packed:
+                if not _valid_digest(packed[component]):
+                    raise ValueError(f"{name}: invalid packed {component} DNA digest")
+            elif descriptor["pointers"].get(f"{component}_rig"):
                 path = descriptor.get(f"{component}_dna_file_path", "")
                 if not path or not Path(path).is_file():
                     raise ValueError(f"{name}: missing {component} DNA file: {path}")
@@ -512,8 +593,30 @@ def _editable_objects(objects: dict[str, Any], descriptor: dict) -> dict[str, An
     return {identity: mapping.get(owner, owner) for identity, owner in objects.items()}
 
 
-def _local_collections(descriptor: dict, objects: dict[str, Any]) -> Any:
+def _source_collections(descriptor: dict, objects: dict) -> dict:
+    """Resolve collection IDs from the loaded archive, independent of Blender name suffixes."""
     collections = {}
+    for source, identities in descriptor.get("source_collections", {}).items():
+        actual = objects[source].get("dna_source_collections", ())
+        for identity, item in zip(identities, actual, strict=True):
+            if not isinstance(item, bpy.types.Collection) or collections.setdefault(identity, item) != item:
+                raise ValueError("Combined DNA source collection changed since inspection")
+    if collections:
+        pending = [descriptor["collections"]]
+        verified = set()
+        while pending:
+            saved = pending.pop()
+            pending.extend(saved["children"])
+            item = collections.get(saved["id"])
+            if item and set(item.objects) == {objects[key] for key in saved["objects"]}:
+                verified.add(item)
+        if verified != set(collections.values()):
+            raise ValueError("Combined DNA source collection is outside the inspected character hierarchy")
+    return collections
+
+
+def _local_collections(descriptor: dict, objects: dict[str, Any], archive: dict | None = None) -> Any:
+    collections = dict(archive or {})
     members = set(objects.values())
     widgets = set().union(*(_widget_objects(owner, members) for owner in members if owner.type == "ARMATURE"))
 
@@ -661,6 +764,21 @@ def _load_objects(file_path: str, descriptors: list[dict], link: bool, relative:
     return dict(zip(entries, data_to.objects, strict=True))
 
 
+def _restore_packed_dna(instance: Any, descriptor: dict) -> None:
+    """Resolve the actual imported IDs, including renamed or overridden rigs, before driver adoption."""
+    expected = descriptor.get("packed_dna", {})
+    for component in ("head", "body"):
+        owner = getattr(instance, f"{component}_rig") or getattr(instance, f"{component}_mesh")
+        if packed_digest(owner, component) != expected.get(component):
+            raise ValueError(f"{instance.name}: packed {component} DNA changed since inspection")
+    if expected:
+        from ..dna_io import packing
+
+        packing.restore_instance(instance)
+        if instance.get("combined_dna_path") and hasattr(instance, "converter_merge_mode"):
+            instance.converter_merge_mode = "DNA"
+
+
 def import_characters(  # noqa: PLR0912, PLR0915
     context: Any, file_path: str, descriptors: list[dict], mode: str, relative: bool
 ) -> list:
@@ -679,20 +797,25 @@ def import_characters(  # noqa: PLR0912, PLR0915
     try:
         # Blender fires blend_import_post inside libraries.load, before we
         # can assign the validated paths or the new character identity.
-        with controller.staging_append() if mode == "APPEND" else nullcontext():
+        defer = mode == "APPEND" or any(item.get("packed_dna") for item in descriptors)
+        with controller.staging_append() if defer else nullcontext():
             loaded = _load_objects(file_path, descriptors, mode != "APPEND", relative)
+        archives = [_source_collections(item, loaded) for item in descriptors]
+        allowed = {collection for archive in archives for collection in archive.values()}
         unexpected = [
             owner
             for owner in set(bpy.data.user_map()) - before
-            if isinstance(owner, (bpy.types.Scene, bpy.types.Collection))
+            if isinstance(owner, (bpy.types.Scene, bpy.types.Collection)) and owner not in allowed
         ]
         if unexpected:
             raise ValueError("Source objects pulled in a scene or collection dependency")
-        for descriptor in descriptors:
+        for descriptor, archive in zip(descriptors, archives, strict=True):
             objects = {item["id"]: loaded[item["id"]] for item in descriptor["objects"]}
             if mode == "EDITABLE_LINK":
                 objects = _editable_objects(objects, descriptor)
-            root = _local_collections(descriptor, objects)
+            # Append brought in the original LOD collections through the archived
+            # meshes. Links always use local wrappers around the read-only objects.
+            root = _local_collections(descriptor, objects, archive if mode == "APPEND" else {})
             instance = properties.rig_instance_list.add()
             instances.append(instance)
             instance["name"] = descriptor["name"]
@@ -710,6 +833,9 @@ def import_characters(  # noqa: PLR0912, PLR0915
                 owner = objects.get(descriptor["pointers"].get(field))
                 if owner is not None:
                     instance[field] = owner
+            if surfaces := descriptor.get("merged_surfaces"):
+                instance["dna_merged_surfaces"] = {lod: objects[key] for lod, key in surfaces.items()}
+                instance["dna_merge_proxy"] = objects[next(iter(surfaces.values()))]
             if descriptor.get("assembly") is not None:
                 instance["reference_assembly"] = _remap_assembly(descriptor["assembly"], objects)
             for component in ("head", "body"):
@@ -736,6 +862,7 @@ def import_characters(  # noqa: PLR0912, PLR0915
                     carrier["token"] = uuid4().hex
                     _persist_override(carrier, ('["instance_id"]', '["token"]'))
             context.scene.collection.children.link(root)
+            _restore_packed_dna(instance, descriptor)
             issues = engine.binding_issues(instance)
             if issues:
                 raise ValueError("; ".join(issues))

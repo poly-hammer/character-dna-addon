@@ -840,6 +840,47 @@ def test_document_merge_requires_shared_output_folder(minimal_character, tmp_pat
 
 
 @pytest.mark.rig_profile(compact=True)
+def test_shape_key_mesh_filter_uses_dna_names_across_packed_merge_and_split(character, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from character_dna.editors.shape_key_editor import callbacks, ui
+    from character_dna.rig_component import RigComponent
+
+    def check_filter():
+        editor = character.shape_key_editor
+        items = callbacks.get_active_shape_key_mesh_names(editor, bpy.context)
+        identifier, label, tooltip, _, _ = items[0]
+        assert identifier == editor.active_shape_key_mesh_name == character.head_mesh.name
+        assert label == character.head_dna_reader.getMeshName(0) == "head_lod0_mesh"
+        assert "DNA_working_" not in tooltip
+        keys = editor.shape_key_list
+        expected = [row.name.startswith("head_lod0_mesh__") for row in keys]
+        assert any(expected)
+        mask = ui.CHARACTER_DNA_UL_shape_keys._base_visible_mask(SimpleNamespace(show_zero_values=True), editor, keys)
+        assert mask == expected
+
+    character.editor_component = "head"
+    import_shape_keys(character)
+    check_filter()
+    character.converter_merge_mode = "DNA"
+    character.output.folder_path = str(tmp_path / "combined")
+    assert bpy.ops.character_dna.merge_components() == {"FINISHED"}
+    assert character.head_mesh.get("dna_working_source")
+    check_filter()
+    # Writeback can temporarily release the reader while the working mesh stays bound.
+    with monkeypatch.context() as patch:
+        patch.setattr(RigComponent, "dna_reader", property(lambda _self: None))
+        check_filter()
+    assert bpy.ops.character_dna.pack_dna_files() == {"FINISHED"}
+    check_filter()
+    assert bpy.ops.character_dna.unpack_dna_files(method="ORIGINAL") == {"FINISHED"}
+    check_filter()
+    character.output.folder_path = str(tmp_path / "split")
+    assert bpy.ops.character_dna.split_components() == {"FINISHED"}
+    check_filter()
+
+
+@pytest.mark.rig_profile(compact=True)
 def test_merged_surface_and_document_recover_after_blend_reload(character, tmp_path, monkeypatch):
     from character_dna.editors.backup_manager import core as backups
 

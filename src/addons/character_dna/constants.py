@@ -98,6 +98,7 @@ UV_MAP_NAME = "DiffuseUV"
 VERTEX_COLOR_ATTRIBUTE_NAME = "Color"
 MESH_VERTEX_COLORS_FILE_NAME = "head_vertex_colors.json"
 FLOATING_POINT_PRECISION = 0.0001
+ORIGIN_TOLERANCE = 1e-6  # World-space distance in meters for coincident rig and face board origins.
 DEFAULT_UV_TOLERANCE = 0.001
 RBF_SOLVER_POSTFIX = "_UERBFSolver"
 

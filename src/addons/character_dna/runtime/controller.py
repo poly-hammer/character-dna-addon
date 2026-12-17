@@ -236,8 +236,11 @@ def before_undo() -> None:
 
 def after_undo() -> None:
     """Rehydrate the bindings restored by Blender's undo, without rewriting its stack."""
+    from ..dna_io import packing
+
     global _undoing
     try:
+        packing.restore_scene(undo=True)
         engine.restore_undo()
     finally:
         _undoing = False
@@ -384,6 +387,9 @@ def _after_import(_context: Any) -> None:
 
 
 def _startup() -> None:
+    from ..dna_io import packing
+
+    packing.restore_scene()
     engine.hydrate()
     eyes.upgrade_loaded()
 
