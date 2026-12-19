@@ -114,11 +114,12 @@ def _require_ufbx() -> ModuleType:
     try:
         import ufbx
     except ImportError as error:
-        raise ImportError(
-            "The 'pyufbx' package is required for FBX animation import. It ships with the "
-            "Character DNA extension; if you are running from source, install it with "
-            "'uv sync' from a checkout that has ../ufbx-python next to it."
-        ) from error
+        if isinstance(error, ModuleNotFoundError) and error.name == "ufbx":
+            raise ImportError(
+                "FBX animation import requires 'pyufbx'. Restart Blender to restore the bundled package. "
+                "For a source checkout, run 'uv sync'."
+            ) from error
+        raise ImportError(f"FBX animation import could not load 'pyufbx'. {error}") from error
     return ufbx
 
 
