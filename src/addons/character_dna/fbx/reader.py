@@ -109,7 +109,7 @@ def _require_ufbx() -> ModuleType:
         The imported ``ufbx`` module.
 
     Raises:
-        ImportError: If the bindings are not installed.
+        ImportError: If the bindings are missing or cannot be loaded.
     """
     try:
         import ufbx

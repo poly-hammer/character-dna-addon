@@ -1,3 +1,5 @@
+import sys
+
 from types import SimpleNamespace
 
 import numpy as np
@@ -89,6 +91,20 @@ def test_explicit_frame_rate_changes_sample_count():
 def test_missing_file_raises():
     with pytest.raises(FileNotFoundError):
         load_fbx_animation(TEST_ANIMATION_FOLDER / "does_not_exist.fbx")
+
+
+def test_missing_ufbx_reports_how_to_restore_the_bundled_package(monkeypatch):
+    monkeypatch.setitem(sys.modules, "ufbx", None)
+    with pytest.raises(ImportError, match=r"pyufbx.*Restart Blender"):
+        reader._require_ufbx()
+
+
+def test_ufbx_load_failure_preserves_the_underlying_error(monkeypatch, tmp_path):
+    monkeypatch.delitem(sys.modules, "ufbx", raising=False)
+    (tmp_path / "ufbx.py").write_text("raise ImportError('DLL load failed')", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with pytest.raises(ImportError, match=r"pyufbx.*DLL load failed"):
+        reader._require_ufbx()
 
 
 def test_oversized_clip_is_rejected_before_frame_allocation(monkeypatch):

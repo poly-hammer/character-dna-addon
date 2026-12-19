@@ -5,9 +5,11 @@ import importlib
 import json
 import logging
 import math
+import os
 import re
 import subprocess
 import sys
+import tempfile
 import tomllib
 import uuid
 
@@ -963,16 +965,21 @@ def extract_rig_instance_data_from_blend_file(blend_file_path: Path) -> tuple[di
     # A bpy process can fail during native teardown after writing a valid result.
     # Its descriptor/error files remain authoritative, regardless of exit status.
     try:
-        result = subprocess.run(  # noqa: S603
-            command,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        # Disabling add-ons in the inspector refreshes wheels with no user
+        # extensions enabled. Isolate that refresh so it cannot uninstall
+        # the running Blender session's dependencies (including pyufbx).
+        with tempfile.TemporaryDirectory(prefix="character_dna_extensions_") as extensions_dir:
+            result = subprocess.run(  # noqa: S603
+                command,
+                env={**os.environ, "BLENDER_USER_EXTENSIONS": extensions_dir},
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         subprocess_output = result.stdout or ""
         if result.returncode:
             logger.debug("Rig instance extraction subprocess exited %s: %s", result.returncode, subprocess_output)

@@ -76,6 +76,29 @@ def test_inspector_reports_failures_and_cleans_temporary_files(monkeypatch, tmp_
     assert list(tmp_path.iterdir()) == []
 
 
+def test_inspector_preserves_parent_extension_wheels(tmp_path, monkeypatch):
+    # Blender removes packages listed in RECORD when the factory-startup
+    # inspector refreshes extensions with no user add-ons enabled.
+    extensions = tmp_path / "extensions"
+    python_dir = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    packages = extensions / ".local" / "lib" / python_dir / "site-packages"
+    module = packages / "ufbx" / "__init__.py"
+    record = packages / "pyufbx-0.0.0+ph.1.dist-info" / "RECORD"
+    module.parent.mkdir(parents=True)
+    module.touch()
+    record.parent.mkdir()
+    record.write_text("ufbx/__init__.py,,\n", encoding="utf-8")
+    monkeypatch.setenv("BLENDER_USER_EXTENSIONS", str(extensions))
+    monkeypatch.setattr(misc, "TEMP_FOLDER", tmp_path)
+
+    _, error = misc.extract_rig_instance_data_from_blend_file(misc.FACE_BOARD_FILE_PATH)
+
+    assert not error, error
+    assert module.is_file()
+    assert record.is_file()
+    assert not (extensions / ".cache" / "compat.dat").exists()
+
+
 def test_real_inspector_handles_application_support_and_unicode_paths(
     setup_reference_blend_file, tmp_path, monkeypatch
 ):
