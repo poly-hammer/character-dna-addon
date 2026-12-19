@@ -3,7 +3,7 @@
 import bpy
 import pytest
 
-from mathutils import Quaternion
+from mathutils import Matrix, Quaternion
 
 from character_dna.runtime import controller, engine
 from character_dna.utilities import get_active_rig_instance
@@ -37,6 +37,87 @@ def _pose(instance, component):
     evaluated = rig.evaluated_get(bpy.context.evaluated_depsgraph_get())
     name = "FACIAL_C_Jaw" if component == "head" else "calf_knee_l"
     return tuple(value for row in evaluated.pose.bones[name].matrix for value in row)
+
+
+def _bind_control_rig(instance):
+    """Reproduce Character Control Rig's parent-space binding without requiring the add-on."""
+    body = instance.body_rig
+    control = bpy.data.objects.new("Control", body.data.copy())
+    parent = bpy.data.objects.new("Deform", None)
+    child = bpy.data.objects.new("Offset", None)
+    for obj in (control, parent, child):
+        bpy.context.scene.collection.objects.link(obj)
+    instance.control_rig = control
+    body.matrix_world = control.matrix_world = Matrix.Translation((0.2, -0.1, 0.3))
+    root = body.pose.bones["root"].constraints.new("COPY_TRANSFORMS")
+    root.target, root.subtarget = control, "root"
+
+    calf = body.pose.bones["calf_l"]
+    deform = parent.constraints.new("COPY_TRANSFORMS")
+    deform.name, deform.target, deform.subtarget = "ccr", control, calf.name
+    child.parent = parent
+    child.matrix_parent_inverse = (control.matrix_world @ calf.bone.matrix_local).inverted()
+    child.matrix_basis = body.matrix_world @ calf.parent.bone.matrix_local
+    binding = calf.constraints.new("COPY_TRANSFORMS")
+    binding.name, binding.target = "ccr_calf_l", child
+    binding.owner_space = binding.target_space = "CUSTOM"
+    binding.space_object, binding.space_subtarget = body, calf.parent.name
+    binding.mix_mode = "BEFORE_FULL"
+    unrelated = calf.constraints.new("COPY_TRANSFORMS")
+    unrelated.name, unrelated.target, unrelated.influence = "ccr_unrelated", parent, 0.0
+    bpy.context.view_layer.update()
+
+    driver = control.pose.bones[calf.name]
+    driver.rotation_mode = "QUATERNION"
+    for frame, angle in ((1, 0.2), (2, 1.1), (3, 0.6)):
+        control.pose.bones["root"].location.x = angle * 0.1
+        control.pose.bones["root"].keyframe_insert("location", frame=frame)
+        driver.rotation_quaternion = Quaternion((0, 0, 1), -angle)
+        driver.keyframe_insert("rotation_quaternion", frame=frame)
+    return root, binding, unrelated
+
+
+def _body_pose(body, frame):
+    bpy.context.scene.frame_set(frame)
+    evaluated = body.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    world = evaluated.matrix_world
+    return {bone.name: (world @ bone.head, world @ bone.tail, world @ bone.matrix) for bone in evaluated.pose.bones}
+
+
+@pytest.mark.parametrize("driver_bones", [True, False])
+def test_body_bake_applies_control_motion_once(native_character, driver_bones):
+    instance = native_character
+    root, binding, unrelated = _bind_control_rig(instance)
+    source = instance.control_rig.animation_data.action
+    expected = {frame: _body_pose(instance.body_rig, frame) for frame in (1, 2, 3)}
+    assert expected[1]["calf_l"][2].to_3x3() != expected[2]["calf_l"][2].to_3x3()
+
+    result = bpy.ops.character_dna.bake_component_animation(start_frame=1, end_frame=3, driver_bones=driver_bones)
+    assert result == {"FINISHED"}
+    assert instance.control_rig.animation_data.action == source
+    assert root.mute
+    assert binding.mute == driver_bones
+    assert not unrelated.mute
+    for frame, reference in expected.items():
+        actual = _body_pose(instance.body_rig, frame)
+        for name, (head, tail, matrix) in reference.items():
+            assert (actual[name][0] - head).length <= 5e-6, (frame, name)
+            assert (actual[name][1] - tail).length <= 5e-6, (frame, name)
+            for row, expected_row in zip(actual[name][2], matrix, strict=True):
+                assert tuple(row) == pytest.approx(tuple(expected_row), abs=1e-5), (frame, name)
+
+
+def test_control_bake_preserves_source_and_samples_before_replacing_action(native_character):
+    instance = native_character
+    _bind_control_rig(instance)
+    source = instance.control_rig.animation_data.action
+    expected = [_body_pose(instance.body_rig, frame)["calf_l"][1] for frame in (1, 2, 3)]
+    for name in (source.name, "Rebake", "Rebake"):
+        bake_body_to_action(instance, instance.body_rig, name, replace_action=True, start_frame=1, end_frame=3)
+        assert instance.control_rig.animation_data.action == source
+        assert instance.body_rig.animation_data.action != source
+        for frame, tail in enumerate(expected, 1):
+            assert (_body_pose(instance.body_rig, frame)["calf_l"][1] - tail).length <= 5e-6
 
 
 @pytest.mark.parametrize("component", ["head", "body"])

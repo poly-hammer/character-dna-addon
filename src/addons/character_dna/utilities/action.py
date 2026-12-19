@@ -827,6 +827,22 @@ def _snapshot_source_fcurves(
     return snapshot
 
 
+def _mute_control_rig_bindings(bone: bpy.types.PoseBone, control_rig: bpy.types.Object) -> None:
+    """Stop the control rig from applying the sampled motion a second time."""
+    for constraint in bone.constraints:
+        if not isinstance(constraint, bpy.types.CopyTransformsConstraint) or not constraint.target:
+            continue
+        target = constraint.target
+        if target == control_rig:
+            constraint.mute = True
+        elif target.type == "EMPTY" and target.parent and target.parent.type == "EMPTY":
+            # Character Control Rig binds through a pair of empties. Verify the actual
+            # source rig so bindings also work without the optional add-on installed.
+            driver = target.parent.constraints.get("ccr")
+            if isinstance(driver, bpy.types.CopyTransformsConstraint) and driver.target == control_rig:
+                constraint.mute = True
+
+
 @with_authoring_output
 def bake_body_to_action(  # noqa: PLR0912, PLR0915
     instance: "RigInstance",
@@ -851,12 +867,7 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
             channel_types = {"LOCATION", "ROTATION", "SCALE"}
 
         if instance.body_rig and armature_object.pose:
-            # A control rig (e.g. a Rigify rig) drives the body rig's bones through constraints,
-            # so the body rig's own bones have no local fcurves and their local rotation stays at
-            # rest. When one is present and animated we must sample the evaluated (visual/world
-            # space) transforms per frame and convert them back to local space, mirroring how
-            # interactive evaluation reads the driver bones. Otherwise we read the driver bone
-            # fcurves on the body rig's action directly.
+            # Control-rig motion reaches the body through constraints, outside its own action.
             control_rig = instance.control_rig
             control_action = control_rig.animation_data.action if control_rig and control_rig.animation_data else None
             body_action = instance.body_rig.animation_data.action if instance.body_rig.animation_data else None
@@ -873,6 +884,7 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
             window_manager_properties: CharacterWindowManagerProperties = getattr(
                 bpy.context.window_manager, ToolInfo.NAME
             )
+            previous_evaluation = window_manager_properties.evaluate_dependency_graph
             window_manager_properties.evaluate_dependency_graph = False
             original_frame = bpy.context.scene.frame_current
 
@@ -897,14 +909,9 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
                 frames = [f for f in range(start_frame, end_frame + 1) if f % step == 0]
 
                 driver_snapshot: dict[str, dict[str, dict[int, list[float]]]] = {}
+                existing = bpy.data.actions.get(action_name) if replace_action else None
                 if use_visual_transforms:
-                    # the body rig has no usable source action of its own; the driver/other bone
-                    # values are sampled from the evaluated armature per frame below, so start
-                    # from a fresh action and write everything via the keyframe buffer.
-                    if replace_action:
-                        existing = bpy.data.actions.get(action_name)
-                        if existing:
-                            bpy.data.actions.remove(existing)
+                    # Keep both source actions alive until every frame has been sampled.
                     target_action = bpy.data.actions.new(name=action_name)
                 else:
                     # snapshot driver bone quaternion values for RigLogic input before
@@ -914,12 +921,6 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
                     # copy the entire source action to preserve ALL fcurves (driver bones,
                     # uncategorized bones like spine_03, custom properties, etc.)
                     target_action = source_action.copy()
-
-                    if replace_action:
-                        existing = bpy.data.actions.get(action_name)
-                        if existing and existing != target_action:
-                            bpy.data.actions.remove(existing)
-                    target_action.name = action_name
 
                 # get the channel bag for fcurve manipulation
                 channel_bag = get_channel_bag(target_action, armature_object.name)
@@ -962,14 +963,9 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
                 bone_keyframe_buffer: dict[str, dict[str, list[tuple[float, float]]]] = {}
 
                 for frame_index, frame in enumerate(frames):
-                    # build RigLogic override_values from the driver bone quaternions
-                    override_values: dict[str, dict[str, float]] = {}
-
                     if use_visual_transforms:
-                        # step the scene so the control rig and its constraints evaluate, then read
-                        # the body rig's evaluated (world space) transforms and convert them back to
-                        # local space. This bakes the constrained driver/other bones into a
-                        # standalone action and feeds the driver rotations into RigLogic.
+                        # Let the live input plan read the evaluated driver rotations, including
+                        # drivers excluded from the action. Decompose only the bones we key.
                         bpy.context.scene.frame_set(frame)
                         depsgraph = bpy.context.evaluated_depsgraph_get()
                         evaluated = instance.body_rig.evaluated_get(depsgraph)
@@ -983,26 +979,10 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
 
                                 is_driver = name in driver_bone_name_set
                                 is_other = name not in all_categorized
-                                if is_other and not other_bones:
-                                    continue
-                                if not is_driver and not is_other:
-                                    # categorized as driven/twist/swing but excluded from the
-                                    # requested RigLogic output; skip it
+                                if not ((is_driver and driver_bones) or (is_other and other_bones)):
                                     continue
 
                                 location, quaternion, scale = get_pose_bone_local_transform(pose_bone)
-
-                                if is_driver:
-                                    # feed the local rotation into RigLogic as a raw control input
-                                    override_values[name] = {
-                                        "w": quaternion.w,
-                                        "x": quaternion.x,
-                                        "y": quaternion.y,
-                                        "z": quaternion.z,
-                                    }
-                                    # optionally omit the driver bones from the baked output
-                                    if not driver_bones:
-                                        continue
 
                                 # respect the bone's rotation mode so the baked fcurves are honored
                                 if pose_bone.rotation_mode == "QUATERNION":
@@ -1012,7 +992,9 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
                                 visual_transforms.append((name, location, rotation, scale))
 
                         accumulate_bone_keyframes(visual_transforms, frame, bone_keyframe_buffer, channel_types)
+                        instance.update_body_raw_control_values()
                     else:
+                        override_values: dict[str, dict[str, float]] = {}
                         for bone_name in instance.body_driver_bone_names:
                             bone_data = driver_snapshot.get(bone_name, {})
                             quat_data = bone_data.get("rotation_quaternion")
@@ -1023,9 +1005,9 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
                                     "y": quat_data[2][frame_index] if 2 in quat_data else 0.0,
                                     "z": quat_data[3][frame_index] if 3 in quat_data else 0.0,
                                 }
+                        instance.update_body_raw_control_values(override_values=override_values)
 
                     # compute driven/twist/swing bone transforms via RigLogic
-                    instance.update_body_raw_control_values(override_values=override_values)
                     riglogic_transforms = instance.update_body_bone_transforms(collect_transforms=True)
 
                     # filter to only the requested RigLogic bone types
@@ -1043,7 +1025,16 @@ def bake_body_to_action(  # noqa: PLR0912, PLR0915
                 if not armature_object.animation_data:
                     armature_object.animation_data_create()
                 assign_action(armature_object, target_action)
+                if existing and existing != control_action:
+                    bpy.data.actions.remove(existing)
+                target_action.name = action_name
+                if use_visual_transforms and control_rig:
+                    # BEFORE_FULL composes the binding with the bone's own keys. Only
+                    # hand off bones that actually received transform channels.
+                    for name, channels in bone_keyframe_buffer.items():
+                        if channels:
+                            _mute_control_rig_bindings(armature_object.pose.bones[name], control_rig)
                 instance.auto_evaluate_body = False
             finally:
                 bpy.context.scene.frame_set(original_frame)
-                window_manager_properties.evaluate_dependency_graph = True
+                window_manager_properties.evaluate_dependency_graph = previous_evaluation

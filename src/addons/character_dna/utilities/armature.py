@@ -516,32 +516,11 @@ def get_pose_bone_local_quaternion(pose_bone: bpy.types.PoseBone) -> Quaternion:
 
 
 def get_pose_bone_local_transform(pose_bone: bpy.types.PoseBone) -> tuple[Vector, Quaternion, Vector]:
+    """Convert a constrained, evaluated pose into the local channels used by a standalone action.
+
+    Pose matrices are already in armature space, including the root. Blender handles
+    the bone's rest offset and parent inheritance when converting to local space.
     """
-    Calculate the local (parent space) location, rotation, and scale of a pose bone using
-    world space matrices.
-
-    Like :func:`get_pose_bone_local_quaternion`, this works even when the bone is constrained
-    (e.g. driven by a control rig) because it derives the local transform from the bone's
-    evaluated world space matrix rather than its ``matrix_basis``. The pose bone must come from
-    an already evaluated armature object (i.e. ``armature.evaluated_get(dependency_graph)``).
-
-    Args:
-        pose_bone: The evaluated pose bone to read the local transform from.
-
-    Returns:
-        A tuple of (location, rotation_quaternion, scale) in the bone's parent space.
-    """
-    if pose_bone.parent:
-        matrix_basis = (
-            pose_bone.bone.matrix_local.inverted_safe()
-            @ pose_bone.parent.bone.matrix_local
-            @ pose_bone.parent.matrix.inverted_safe()
-            @ pose_bone.matrix
-        )
-    else:
-        matrix_basis = (
-            pose_bone.bone.matrix_local.inverted_safe() @ pose_bone.id_data.matrix_world.inverted() @ pose_bone.matrix  # type: ignore[attr-defined]
-        )
-
-    location, rotation, scale = matrix_basis.decompose()
-    return location, rotation.normalized(), scale
+    return pose_bone.id_data.convert_space(  # type: ignore[attr-defined]
+        pose_bone=pose_bone, matrix=pose_bone.matrix, from_space="POSE", to_space="LOCAL"
+    ).decompose()

@@ -860,6 +860,7 @@ class BakeComponentAnimation(BakeAnimationBase):
 
     bl_idname = f"{ToolInfo.NAME}.bake_component_animation"
     bl_label = "Bake Component Animation"
+    bl_options = {"UNDO"}
 
     component_type: bpy.props.StringProperty(
         default="body",
