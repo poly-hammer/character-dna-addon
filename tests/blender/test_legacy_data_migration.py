@@ -222,7 +222,8 @@ def test_metadata_preserves_evaluation_state(
     assert controller._transitioning == transition
 
 
-def test_cross_edition_preserves_settings_and_identity(empty_scene) -> None:
+@pytest.mark.parametrize("legacy", [False, True])
+def test_cross_edition_preserves_settings_and_identity(empty_scene, legacy) -> None:
     _make_sibling_instance(empty_scene)
     source = empty_scene.character_dna_pro.rig_instance_list[0]
     source.auto_evaluate = False
@@ -230,6 +231,13 @@ def test_cross_edition_preserves_settings_and_identity(empty_scene) -> None:
     source.evaluate_bones = False
     source.evaluate_shape_keys = False
     source["native_runtime_id"] = "saved-native-identity"
+    root = bpy.data.collections.new("Renamed Root")
+    empty_scene.collection.children.link(root)
+    if legacy:
+        source["reference_root"] = root
+    else:
+        root["character_dna_root_uuid"] = source["reference_root_uuid"] = "saved-root-identity"
+    source["reference_mode"] = "APPEND"
     migrate_legacy_data(bpy.context)
     migrated = empty_scene.character_dna.rig_instance_list[0]
     assert not migrated.auto_evaluate
@@ -237,6 +245,9 @@ def test_cross_edition_preserves_settings_and_identity(empty_scene) -> None:
     assert not migrated.evaluate_bones
     assert not migrated.evaluate_shape_keys
     assert migrated["native_runtime_id"] == "saved-native-identity"
+    assert migrated.get_root_collection() == root
+    assert "reference_root" not in migrated
+    assert migrated["reference_mode"] == "APPEND"
 
 
 def test_missing_dna_preflights_entire_batch(empty_scene, migration_contract, tmp_path) -> None:

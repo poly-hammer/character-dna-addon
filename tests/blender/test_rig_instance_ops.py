@@ -127,10 +127,12 @@ def removal_scene() -> Iterator[bpy.types.Scene]:
         bpy.data.batch_remove(ids=set(bpy.data.user_map()) - before)
 
 
-def test_remove_reference_root_with_name_collision(removal_scene: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("legacy", [True, False])
+def test_remove_reference_root_with_name_collision(removal_scene: Any, monkeypatch: pytest.MonkeyPatch, legacy) -> None:
     from character_dna import operators
     from character_dna.runtime import engine
     from character_dna.ui.callbacks import get_active_rig_instance
+    from character_dna.utilities import reference
 
     properties = removal_scene.character_dna
     instance = properties.rig_instance_list.add()
@@ -149,7 +151,10 @@ def test_remove_reference_root_with_name_collision(removal_scene: Any, monkeypat
     nested.objects.link(helper)
     owned.parent = helper
     helper_name = helper.name
-    instance["reference_root"] = root
+    if legacy:
+        instance["reference_root"] = root
+    else:
+        reference.bind_root(instance, root)
     root_name, nested_name, owned_name = root.name, nested.name, owned.name
     assert root_name != instance.name
     released = []
@@ -157,7 +162,7 @@ def test_remove_reference_root_with_name_collision(removal_scene: Any, monkeypat
 
     def release_records(removing: Any) -> None:
         assert removing == properties.rig_instance_list[0]
-        assert removing.get("reference_root") == root
+        assert removing.get_root_collection() == root
         assert bpy.data.collections.get(root_name) == root
         assert nested.objects.get(owned_name) == owned
         released.append(removing.name)
@@ -180,6 +185,54 @@ def test_remove_reference_root_with_name_collision(removal_scene: Any, monkeypat
     assert get_active_rig_instance() is None
 
 
+def test_reference_root_migration_on_enable_and_driver_placement(removal_scene):
+    from character_dna.runtime import controller, engine
+
+    other = bpy.data.scenes.new("SharedRoot")
+    root = bpy.data.collections.new("RenamedReference")
+    for scene in (removal_scene, other):
+        scene.collection.children.link(root)
+        instance = scene.character_dna.rig_instance_list.add()
+        instance["name"] = "OldReference"
+        instance["reference_root"] = root
+    controller._startup()
+    first = removal_scene.character_dna.rig_instance_list[0]
+    second = other.character_dna.rig_instance_list[0]
+    assert "reference_root" not in first and "reference_root" not in second
+    assert first.get_root_collection() == second.get_root_collection() == root
+    other.collection.children.unlink(root)
+    assert second.get_root_collection() is None
+
+    unrelated = bpy.data.collections.new("OldReference_drivers")
+    removal_scene.collection.children.link(unrelated)
+    for name in ("Body", "Head"):
+        engine._link_carrier(first, bpy.data.objects.new(name, None))
+    (drivers,) = root.children
+    assert len(drivers.objects) == 2
+    assert not unrelated.objects and unrelated in removal_scene.collection.children.values()
+
+
+def test_reference_ambiguous_uuid_never_claims_another_collection(removal_scene):
+    from character_dna.runtime import engine
+    from character_dna.utilities import reference
+
+    instance = removal_scene.character_dna.rig_instance_list.add()
+    instance["name"] = "Ambiguous"
+    root = bpy.data.collections.new("Imported")
+    removal_scene.collection.children.link(root)
+    reference.bind_root(instance, root)
+    duplicate = root.copy()
+    duplicate.name = instance.name
+    removal_scene.collection.children.link(duplicate)
+    assert instance.get_root_collection() is None
+    assert reference.describe_instance(removal_scene, "character_dna", instance)["collections"] is None
+    with pytest.raises(ValueError, match="ambiguous"):
+        engine._link_carrier(instance, bpy.data.objects.new("Carrier", None))
+    assert bpy.ops.character_dna.rig_instance_entry_remove(active_index=0) == {"FINISHED"}
+    assert root in removal_scene.collection.children.values()
+    assert duplicate in removal_scene.collection.children.values()
+
+
 @pytest.mark.parametrize("mode", ["APPEND", "LINK"])
 def test_remove_imported_reference_shared_with_other_scene(removal_scene: Any, tmp_path: Path, mode: str) -> None:
     from character_dna.ui.callbacks import get_active_rig_instance
@@ -200,14 +253,15 @@ def test_remove_imported_reference_shared_with_other_scene(removal_scene: Any, t
     bpy.data.batch_remove(ids={source_root, source_object, source_mesh})
 
     instance = reference.import_characters(bpy.context, str(source), [descriptor], mode, False)[0]
-    root = instance["reference_root"]
+    root = instance.get_root_collection()
     root_name = root.name
     shared = instance.head_mesh
     instance.output.head_item_list.add().scene_object = shared
     other_scene = bpy.data.scenes.new("RemovalOtherScene")
     bpy.context.window.scene = other_scene
     other_instance = reference.import_characters(bpy.context, str(source), [descriptor], "LINK", False)[0]
-    other_root = other_instance["reference_root"]
+    other_root = other_instance.get_root_collection()
+    assert other_instance["reference_root_uuid"] != instance["reference_root_uuid"]
     other_root_name = other_root.name
     if mode == "APPEND":
         other_root.objects.link(shared)
@@ -251,6 +305,10 @@ def test_remove_reference_without_data_or_with_missing_root(
         bpy.data.collections.remove(root)
         assert "reference_root" in instance
         assert instance.get("reference_root") is None
+        from character_dna.utilities.reference import migrate_root
+
+        migrate_root(instance)
+        assert instance.get_root_collection() is None
     released = []
     monkeypatch.setattr(engine, "release_records", lambda removing: released.append(removing.name))
 

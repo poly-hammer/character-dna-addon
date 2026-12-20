@@ -32,6 +32,7 @@ from mathutils import Euler, Matrix, Quaternion
 from ..constants import ADDON_IDS, LEGACY_DATA_KEYS, MIGRATABLE_DATA_KEYS, SCALE_FACTOR, ComponentType, ToolInfo
 from ..rig_component import RigComponent
 from .misc import add_rig_instance, get_addon_scene_properties, get_addon_window_manager_properties
+from .reference import migrate_root
 
 
 if TYPE_CHECKING:
@@ -244,6 +245,12 @@ def _copy_rig_instance_fields(target_properties: CharacterSceneProperties, sourc
         return
     instance = target_properties.rig_instance_list.add()
     instance.name = name
+
+    # These custom properties are not RNA fields. Preserve ownership across edition changes.
+    for key in ("reference_root_uuid", "reference_root", "reference_mode", "reference_source"):
+        if key in source:
+            instance[key] = source[key]
+    migrate_root(instance)
 
     for field in ("head_dna_file_path", "body_dna_file_path"):
         value = _field(source, field)

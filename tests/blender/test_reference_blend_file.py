@@ -660,6 +660,95 @@ def test_failed_append_resumes_ordinary_imports(monkeypatch):
     assert events == ["hydrate", "eyes"]
 
 
+def _assert_hidden_geometry_skipped(root):
+    """Check evaluated geometry, since hidden objects can still run modifiers."""
+    scene = bpy.context.scene
+    child = root.children[0]
+    cube = child.objects[0]
+    child.hide_viewport = False
+    scene.frame_set(2)
+    assert len(cube.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) > 8
+    child.hide_viewport = True
+    scene.frame_set(3)
+    assert not cube.visible_get()
+    assert len(cube.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) == 8
+
+
+def _use_legacy_root(instance, root):
+    del instance["reference_root_uuid"]
+    del root["character_dna_root_uuid"]
+    instance["reference_root"] = root
+
+
+def _assert_migration_on_enable(instance, root):
+    """Enabling the add-on with an already evaluated legacy scene must invalidate old relations."""
+    from character_dna.runtime import controller
+
+    _use_legacy_root(instance, root)
+    root.children[0].hide_viewport = True
+    bpy.context.scene.frame_set(4)
+    hidden = root.children[0].objects[0]
+    assert len(hidden.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) > 8
+    controller._startup()
+    bpy.context.scene.frame_set(5)
+    assert len(hidden.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) == 8
+
+
+@pytest.mark.parametrize("mode", ["APPEND", "LINK", "EDITABLE_LINK"])
+def test_reference_hidden_geometry_and_legacy_reload(tmp_path, mode):
+    """A reference must not keep a disabled subtree evaluating, including after migration."""
+    from character_dna.utilities import reference
+
+    reset_scene()
+    try:
+        scene = bpy.context.scene
+        root = bpy.data.collections.new("Actor")
+        scene.collection.children.link(root)
+        child = bpy.data.collections.new("Actor_hair")
+        root.children.link(child)
+        bpy.ops.mesh.primitive_cube_add()
+        cube = bpy.context.object
+        scene.collection.objects.unlink(cube)
+        child.objects.link(cube)
+        cube.modifiers.new("Subdivision", "SUBSURF")
+        cube.modifiers.new("Wave", "WAVE")
+        descriptor = reference.describe_instance(scene, "character_dna", {"name": root.name})
+        source = tmp_path / "actor.blend"
+        bpy.data.libraries.write(str(source), {root})
+        reset_scene()
+        (instance,) = reference.import_characters(bpy.context, str(source), [descriptor], mode, False)
+        root = instance.get_root_collection()
+        assert "reference_root" not in instance
+        _assert_hidden_geometry_skipped(root)
+
+        # Recreate the previous file format, with the old name now belonging to an unrelated collection.
+        root.name = "Renamed"
+        bpy.context.scene.collection.children.link(bpy.data.collections.new("Actor"))
+        if mode == "APPEND":
+            _assert_migration_on_enable(instance, root)
+        _use_legacy_root(instance, root)
+        path = tmp_path / "shot.blend"
+        bpy.ops.wm.save_as_mainfile(filepath=str(path))
+        bpy.ops.wm.open_mainfile(filepath=str(path), use_scripts=False)
+        instance = bpy.context.scene.character_dna.rig_instance_list[0]
+        assert "reference_root" not in instance
+        token = instance["reference_root_uuid"]
+        assert instance.get_root_collection().name == "Renamed"
+        hidden = instance.get_root_collection().children[0].objects[0]
+        bpy.context.scene.frame_set(6)
+        assert len(hidden.evaluated_get(bpy.context.evaluated_depsgraph_get()).data.vertices) == 8
+        _assert_hidden_geometry_skipped(instance.get_root_collection())
+        bpy.ops.wm.save_as_mainfile(filepath=str(path))
+        bpy.ops.wm.open_mainfile(filepath=str(path), use_scripts=False)
+        instance = bpy.context.scene.character_dna.rig_instance_list[0]
+        assert instance["reference_root_uuid"] == token
+        assert instance.get_root_collection().name == "Renamed"
+        saved = reference.describe_instance(bpy.context.scene, "character_dna", instance)
+        assert saved["collections"]["name"] == "Renamed"
+    finally:
+        reset_scene()
+
+
 def test_append_preserves_lod_and_custom_visibility(tmp_path):
     from character_dna.utilities import reference
 
@@ -682,7 +771,7 @@ def test_append_preserves_lod_and_custom_visibility(tmp_path):
         existing = bpy.data.objects.new("Wardrobe_proxy", None)
         bpy.context.scene.collection.objects.link(existing)
         (instance,) = reference.import_characters(bpy.context, str(source), [descriptor], "APPEND", False)
-        imported = instance["reference_root"].objects
+        imported = instance.get_root_collection().objects
         assert instance.view_options.active_lod == "lod2"
         assert imported["Wardrobe_head_lod0_mesh"].hide_get()
         assert not imported["Wardrobe_head_lod2_mesh"].hide_get()
@@ -1063,7 +1152,9 @@ def test_reference_blend_file(  # noqa: PLR0912, PLR0915
         assert instance and instance.face_board, f"Face board should be created for {name}"
         assert instance.face_board.get("authored_reference_control") is True
         assert instance.face_board.animation_data.action is not None
-        root = instance["reference_root"]
+        assert "reference_root" not in instance
+        root = instance.get_root_collection()
+        assert root["character_dna_root_uuid"] == instance["reference_root_uuid"]
         assert root.library is None
         assert all(collection.library is None for collection in root.children_recursive)
         helper = next(owner for owner in root.objects if owner.name.startswith("reference_shared_helper"))
@@ -1173,7 +1264,7 @@ def _assert_reference_control_rig(  # noqa: PLR0915
     assert widget is not None, "Control-rig custom shapes must survive reference imports"
     assert widget not in bpy.context.scene.objects.values()
     assert widget.parent not in bpy.context.scene.objects.values()
-    root = instance["reference_root"]
+    root = instance.get_root_collection()
     assert control in root.objects.values()
     animation = control.animation_data
     assert animation is not None and animation.action is not None

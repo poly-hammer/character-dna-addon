@@ -110,7 +110,8 @@ def test_reference_packed_combined_document(rig_factory, compact_dna, tmp_path, 
         if hasattr(instance, "converter_merge_mode"):
             assert instance.converter_merge_mode == "DNA"
         proxy = instance["dna_merged_surfaces"]["0"]
-        assert proxy == instance["dna_merge_proxy"] and proxy in set(instance["reference_root"].all_objects)
+        root = instance.get_root_collection()
+        assert proxy == instance["dna_merge_proxy"] and proxy in set(root.all_objects)
         for kind in ("head", "body"):
             path = Path(instance.component(kind).dna_file_path)
             assert document._leases[path][:2] == (restored, kind)
@@ -118,7 +119,7 @@ def test_reference_packed_combined_document(rig_factory, compact_dna, tmp_path, 
             assert source == getattr(instance, f"{kind}_mesh") and not source.users_scene
             (collection,) = source["dna_source_collections"]
             if mode == "APPEND":
-                assert collection in set(instance["reference_root"].children_recursive)
+                assert collection in set(root.children_recursive)
             else:
                 assert collection.library == block.library
         assert engine.active(instance) and not engine.binding_issues(instance)

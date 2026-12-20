@@ -21,6 +21,7 @@ MIGRATION_MESSAGE = (
     "Legacy data detected. Please open the source file, run Migrate Legacy Data, save then retry appending/linking"
 )
 _MARKER = "character_dna_native_carrier"
+_ROOT_UUID = "character_dna_root_uuid"
 _OBJECT_FIELDS = ("head_rig", "body_rig", "head_mesh", "body_mesh", "face_board", "control_rig")
 _MATERIAL_FIELDS = ("head_material", "body_material")
 _FLAGS = (
@@ -36,6 +37,67 @@ _FLAGS = (
 
 class LegacyDataError(ValueError):
     """Identify migration failures so the UI can report one actionable message."""
+
+
+def has_reference_root(instance: Any) -> bool:
+    """A deleted reference must never fall back to another collection with the same name."""
+    return "reference_root_uuid" in instance or "reference_root" in instance
+
+
+def resolve_root(scene: Any, instance: Any) -> bpy.types.Collection | None:
+    """Resolve a unique root in the owning scene, also in the standalone blend inspector."""
+    collections = scene.collection.children_recursive
+    if "reference_root_uuid" in instance:
+        token = instance.get("reference_root_uuid")
+        if not token:
+            return None
+        matches = [c for c in collections if not c.library and c.get(_ROOT_UUID) == token]
+    elif "reference_root" in instance:
+        root = instance.get("reference_root")
+        return root if root in collections else None
+    else:
+        name = instance.get("name") or instance.get("instance_name")
+        matches = [c for c in collections if c.name == name]
+    return matches[0] if len(matches) == 1 else None
+
+
+def bind_root(instance: Any, root: bpy.types.Collection) -> None:
+    """Store strings only. A scene-owned Collection ID forces evaluation of disabled descendants."""
+    token = uuid4().hex
+    root[_ROOT_UUID] = token
+    instance["reference_root_uuid"] = token
+
+
+def migrate_root(instance: Any) -> None:
+    """Convert a legacy pointer once, preserving shared roots and deleted collection identities."""
+    if "reference_root" not in instance:
+        return
+    root = instance.get("reference_root")
+    if root is None:
+        instance["reference_root_uuid"] = ""
+    elif not isinstance(root, bpy.types.Collection) or root.library or root.override_library:
+        return
+    elif root.get(_ROOT_UUID):
+        instance["reference_root_uuid"] = root[_ROOT_UUID]
+    else:
+        bind_root(instance, root)
+    del instance["reference_root"]
+    if root is not None:
+        # Deleting an ID property does not rebuild existing dependency relations.
+        # Reapply the current monitor flag through RNA to invalidate them without changing visibility.
+        root.hide_viewport = root.hide_viewport
+
+
+def migrate_reference_roots() -> None:
+    """Replace legacy pointers in writable scenes, including local wrappers around linked objects."""
+    from ..constants import ToolInfo
+
+    for scene in bpy.data.scenes:
+        if scene.library or scene.override_library:
+            continue
+        properties = getattr(scene, ToolInfo.NAME, None)
+        for instance in getattr(properties, "rig_instance_list", ()):
+            migrate_root(instance)
 
 
 def _valid_digest(value: Any) -> bool:
@@ -193,10 +255,7 @@ def describe_instance(scene: Any, edition: str, instance: Any) -> dict:  # noqa:
     name = instance.get("name") or instance.get("instance_name")
     pointers = {field: instance.get(field) for field in (*_OBJECT_FIELDS, *_MATERIAL_FIELDS)}
     issues = []
-    roots = [collection for collection in scene.collection.children_recursive if collection.name == name]
-    root = instance.get("reference_root")
-    if root is None and len(roots) == 1:
-        root = roots[0]
+    root = resolve_root(scene, instance)
     members = set(root.all_objects) if root else set()
     for field, owner in pointers.items():
         expected = bpy.types.Material if field in _MATERIAL_FIELDS else bpy.types.Object
@@ -820,7 +879,7 @@ def import_characters(  # noqa: PLR0912, PLR0915
             instances.append(instance)
             instance["name"] = descriptor["name"]
             instance["old_name"] = descriptor["name"]
-            instance["reference_root"] = root
+            bind_root(instance, root)
             instance["reference_mode"] = mode
             instance["reference_source"] = file_path
             identity = uuid4().hex if mode != "LINK" else descriptor["native_runtime_id"]

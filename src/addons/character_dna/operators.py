@@ -2321,8 +2321,8 @@ class UILIST_RIG_INSTANCE_OT_entry_remove(GenericUIListOperator, bpy.types.Opera
     ) -> tuple[list[bpy.types.Collection], set[bpy.types.Object], set[bpy.types.Image]]:
         objects = set()
         images = set()
-        if "reference_root" in instance:
-            root = instance.get("reference_root")
+        if reference.has_reference_root(instance):
+            root = instance.get_root_collection()
             collections = [root] if root else []
         else:
             collections = []

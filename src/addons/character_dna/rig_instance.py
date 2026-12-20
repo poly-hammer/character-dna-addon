@@ -73,6 +73,12 @@ def end_render() -> None:
 
 
 class RigInstance(bpy.types.PropertyGroup):
+    def get_root_collection(self) -> bpy.types.Collection | None:
+        """Return the character collection in this instance's scene, including renamed imports."""
+        from .utilities.reference import resolve_root
+
+        return resolve_root(self.id_data, self)
+
     editor_component: bpy.props.EnumProperty(
         name="Component",
         description="DNA component targeted by the editors",

@@ -388,7 +388,9 @@ def _after_import(_context: Any) -> None:
 
 def _startup() -> None:
     from ..dna_io import packing
+    from ..utilities.reference import migrate_reference_roots
 
+    migrate_reference_roots()
     packing.restore_scene()
     engine.hydrate()
     eyes.upgrade_loaded()

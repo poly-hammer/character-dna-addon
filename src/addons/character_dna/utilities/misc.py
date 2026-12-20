@@ -379,6 +379,7 @@ def notify_rig_instances_changed(instance: "RigInstance | None" = None) -> None:
 def setup_scene(*_: Any) -> None:
     from ..runtime import controller, engine
     from .migration import detect_legacy_data, migrate_legacy_data
+    from .reference import migrate_reference_roots
 
     engine.register_driver_namespace()
     engine.invalidate()
@@ -397,6 +398,7 @@ def setup_scene(*_: Any) -> None:
     from ..dna_io import packing
     from ..dna_io.document import restore_scene_documents
 
+    migrate_reference_roots()
     packing.restore_scene()
     try:
         restore_scene_documents()
@@ -696,6 +698,7 @@ def set_objects_origins(scene_objects: list[bpy.types.Object], location: Vector)
 
 def rename_rig_instance(instance: "RigInstance", old_name: str, new_name: str):  # noqa: PLR0912
     from ..runtime import controller, engine
+    from .reference import has_reference_root
 
     if instance.face_board:
         instance.face_board.name = replace_instance_prefix(instance.face_board.name, old_name, new_name)
@@ -739,15 +742,23 @@ def rename_rig_instance(instance: "RigInstance", old_name: str, new_name: str): 
             item.image_object.name = replace_instance_prefix(item.image_object.name, old_name, new_name)
 
     # rename the main collection
-    main_collection = bpy.data.collections.get(old_name)
+    referenced = has_reference_root(instance)
+    main_collection = instance.get_root_collection() if referenced else bpy.data.collections.get(old_name)
     if main_collection:
         main_collection.name = new_name
 
     # rename the LOD collections
-    for index in range(NUMBER_OF_HEAD_LODS):
-        collection = bpy.data.collections.get(f"{old_name}_lod{index}")
-        if collection:
-            collection.name = replace_instance_prefix(collection.name, old_name, new_name)
+    children = main_collection.children if main_collection else None
+    if not referenced:
+        children = bpy.data.collections
+    if children is not None:
+        for index in range(NUMBER_OF_HEAD_LODS):
+            collection = children.get(f"{old_name}_lod{index}")
+            if collection:
+                collection.name = replace_instance_prefix(collection.name, old_name, new_name)
+        drivers = children.get((f"{old_name}_drivers", None))
+        if drivers:
+            drivers.name = f"{new_name}_drivers"
 
     # this frees up the instance data under the old name, since all data is
     # namespaced under the instance name
@@ -757,9 +768,6 @@ def rename_rig_instance(instance: "RigInstance", old_name: str, new_name: str): 
         if not carrier.library and not carrier.override_library:
             carrier["character_name"] = new_name
             carrier.name = replace_instance_prefix(carrier.name, old_name, new_name)
-    drivers = bpy.data.collections.get((f"{old_name}_drivers", None))
-    if drivers:
-        drivers.name = f"{new_name}_drivers"
 
 
 def rename_as_lod0_meshes(mesh_objects: list[bpy.types.Object]):

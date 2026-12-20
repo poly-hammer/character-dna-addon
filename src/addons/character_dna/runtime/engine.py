@@ -622,16 +622,25 @@ def hydrate(candidates: list | None = None) -> None:
 
 
 def _link_carrier(instance: Any, carrier: bpy.types.Object) -> None:
+    from ..utilities.reference import has_reference_root
+
     scene = instance.id_data
-    parent = instance.get("reference_root") or bpy.data.collections.get((instance.name, None))
+    referenced = has_reference_root(instance)
+    parent = instance.get_root_collection() if referenced else bpy.data.collections.get((instance.name, None))
+    if referenced and parent is None:
+        raise ValueError(f"{instance.name}: missing or ambiguous reference collection")
     if parent is None:
         parent = bpy.data.collections.new(instance.name)
     if parent not in scene.collection.children_recursive:
         scene.collection.children.link(parent)
     name = f"{instance.name}_drivers"
-    collection = bpy.data.collections.get((name, None))
+    collection = parent.children.get(name) if referenced else bpy.data.collections.get((name, None))
+    if referenced and collection is None:
+        collection = next((child for child in parent.children if child.get("character_dna_drivers")), None)
     if collection is None:
         collection = bpy.data.collections.new(name)
+        if referenced:
+            collection["character_dna_drivers"] = True
     if collection not in parent.children.values():
         parent.children.link(collection)
     if collection in scene.collection.children.values():
