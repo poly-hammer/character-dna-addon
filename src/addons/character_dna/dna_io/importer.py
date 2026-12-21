@@ -45,7 +45,12 @@ class DNAImporter:
         reader: "dna.BinaryStreamReader | None" = None,
         dna_file_path: Path | None = None,
     ):
-        self.rig_object = None
+        # A confirmed replacement keeps object-level animation and constraint targets.
+        self.rig_object = (
+            getattr(instance, f"{component_type}_rig")
+            if getattr(import_properties, "replace_instance", None) == instance.name
+            else None
+        )
 
         self._instance = instance
         self._import_properties = import_properties
@@ -590,6 +595,12 @@ class DNAImporter:
         return mesh_object
 
     def create_rig_object(self) -> bpy.types.Object | None:
+        # Edit rest bones in place without altering any other users of this data.
+        if self.rig_object:
+            if self.rig_object.data.users > 1:
+                self.rig_object.data = self.rig_object.data.copy()
+            return self.rig_object
+
         name = f"{self._prefix}_{self._component_type}_rig"
         # Remove the rig object if it already exists
         rig_object = bpy.data.objects.get(name)

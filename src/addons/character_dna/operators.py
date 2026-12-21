@@ -971,11 +971,21 @@ class BakeComponentAnimation(BakeAnimationBase):
 
 
 class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImportProperties):
-    """Import a metahuman head from a DNA file"""
+    """Import a MetaHuman character from a DNA file"""
 
     bl_idname = f"{ToolInfo.NAME}.import_dna"
     bl_label = "Import DNA"
     filename_ext = ".dna"
+
+    new_instance_name: bpy.props.StringProperty(
+        description="Import into a new rig instance, adding a numeric suffix if this name is taken",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )  # pyright: ignore[reportInvalidTypeForm]
+
+    replace_instance: bpy.props.StringProperty(
+        description="Reimport into the rig instance confirmed in the duplicate prompt",
+        options={"HIDDEN", "SKIP_SAVE"},
+    )  # pyright: ignore[reportInvalidTypeForm]
 
     build_control_rig: bpy.props.BoolProperty(
         name="Control Rig",
@@ -1003,6 +1013,14 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         subtype="FILE_PATH",
     )  # pyright: ignore[reportInvalidTypeForm]
 
+    @classmethod
+    def description(cls, _context: "Context", properties: bpy.types.OperatorProperties) -> str:
+        if properties.replace_instance:
+            return f"Update the selected DNA components on {properties.replace_instance} and keep its control rig"
+        if properties.new_instance_name:
+            return "Create a separate rig instance with a numbered suffix"
+        return cls.__doc__ or cls.bl_label
+
     def _build_control_rig(self, context: "Context", instance: "RigInstance", body_imported: bool) -> None:
         api = control_rig_integration.get_api(context)
         if api is None:
@@ -1021,43 +1039,66 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
             if warning:
                 self.report({"WARNING"}, warning)
 
+    def _fresh_instance_name(self, context: "Context", path: Path) -> str:
+        """Choose a free name using the same normalization as the component lookup."""
+        instances = utilities.get_addon_scene_properties(context).rig_instance_list
+        base = import_instance_name(path, self.new_instance_name)
+        if self.new_instance_name not in instances and base not in instances:
+            return base
+        suffix = 1
+        while f"{base}_{suffix:03d}" in instances:
+            suffix += 1
+        return f"{base}_{suffix:03d}"
+
+    def _prompt_duplicate(self, context: "Context", name: str) -> None:
+        """Run either choice with the file browser settings, including the selected LODs."""
+        options = {
+            prop.identifier: getattr(self, prop.identifier)
+            for prop in self.properties.bl_rna.properties
+            if prop.identifier not in {"rna_type", "filter_glob", "replace_instance", "new_instance_name"}
+            and self.properties.is_property_set(prop.identifier)
+        }
+
+        def draw(menu: bpy.types.Menu, _context: "Context") -> None:
+            layout = menu.layout
+            layout.operator_context = "EXEC_DEFAULT"
+            replace = layout.operator(
+                ImportCharacterDna.bl_idname, text=f"Replace Existing ({name})", icon="FILE_REFRESH"
+            )
+            replace.replace_instance = name
+            layout.separator()
+            create = layout.operator(ImportCharacterDna.bl_idname, text="Create New", icon="ADD")
+            create.new_instance_name = name
+            for key, value in options.items():
+                setattr(replace, key, value)
+                setattr(create, key, value)
+
+        context.window_manager.popup_menu(draw, title="Replace existing or create new?", icon="QUESTION")
+
+    def _requests_rig(self, file_path: Path, combined: bool, target: "RigInstance | None") -> bool:
+        if not (self.build_control_rig and self.import_mesh and self.import_bones):
+            return False
+        if self.replace_instance and target and target.control_rig:
+            return False
+        from .dna_io.misc import get_dna_component_type
+
+        return combined or importer.imports_body(
+            get_dna_component_type(file_path), self.include_body, file_path.with_name("body.dna").is_file()
+        )
+
     @staticmethod
-    def _check_packed_target(context: "Context", path: Path, combined: bool) -> None:
-        """Reimport can replace the objects that own the only packed copy."""
+    def _check_replacement(target: "RigInstance") -> None:
         from .dna_io import packing
-        from .dna_io.document import document_name
+        from .runtime import controller
 
-        instances = utilities.get_addon_scene_properties(context).rig_instance_list
-        if any(packing.is_packed(instance, kind) for instance in instances for kind in ("head", "body")):
-            existing = instances.get(import_instance_name(path, document_name(path) if combined else None))
-            if existing and any(packing.is_packed(existing, kind) for kind in ("head", "body")):
-                raise ValueError(f'Unpack DNA Files before reimporting "{existing.name}".')
-
-    def _bound_import_target(self, context: "Context", path: Path, combined: bool) -> str | None:
-        instances = utilities.get_addon_scene_properties(context).rig_instance_list
-        if not any(instance.control_rig for instance in instances) or control_rig_integration.get_api(context) is None:
-            return None
-        if combined:
-            from .dna_io.document import document_name
-
-            name = import_instance_name(path, document_name(path))
-        else:
-            name = import_instance_name(path)
-        target = instances.get(name)
-        if target is None or target.control_rig is None:
-            return None
-        if not combined:
-            from .dna_io.misc import get_dna_component_type
-
-            if not importer.imports_body(
-                get_dna_component_type(path), self.properties.include_body, path.with_name("body.dna").is_file()
-            ):
-                return None
-        return name
+        if any(packing.is_packed(target, kind) for kind in ("head", "body")):
+            raise ValueError(f'Unpack DNA Files before reimporting "{target.name}".')
+        if callbacks.is_reference_readonly(target):
+            raise ValueError(f'"{target.name}" is linked. Edit its source file or choose Create New.')
+        if controller.is_suspended(target):
+            raise ValueError(f'Close the active editor before reimporting "{target.name}".')
 
     def execute(self, context: "Context") -> set[str]:
-        window_manager_properties = utilities.get_addon_window_manager_properties(context)
-
         file_path = Path(bpy.path.abspath(self.filepath))
         if not file_path.is_file():
             message = (
@@ -1074,42 +1115,82 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
             self.report({"ERROR"}, "The scene unit scale must be set to 1.0")
             return {"CANCELLED"}
 
-        from .dna_io.document import is_document, materialize
+        from .dna_io.document import document_name, is_document, materialize
+        from .runtime import controller
 
-        combined_path = file_path if is_document(file_path) else None
-        document_name = None
-        request_rig = self.build_control_rig and self.properties.import_mesh and self.properties.import_bones
+        scene = utilities.get_addon_scene_properties(context)
+        target = None
+        instance_name = None
+        manifest = None
         try:
-            self._check_packed_target(context, file_path, combined_path is not None)
-            if request_rig and (name := self._bound_import_target(context, file_path, combined_path is not None)):
-                self.report(
-                    {"WARNING"},
-                    f'Import cancelled. "{name}" already has a control rig. Remove it first, or turn off '
-                    "Control Rig to perform a normal DNA reimport.",
-                )
-                return {"CANCELLED"}
+            combined_path = file_path if is_document(file_path) else None
+            if self.new_instance_name:
+                instance_name = self._fresh_instance_name(context, file_path)
+            else:
+                name = import_instance_name(file_path, document_name(file_path) if combined_path else None)
+                target = scene.rig_instance_list.get(name)
+                if self.replace_instance and (name != self.replace_instance or target is None):
+                    raise ValueError("That rig instance no longer matches this DNA file. Choose the file again.")
+                if target and not self.replace_instance and self.options.is_invoke and not bpy.app.background:
+                    self._prompt_duplicate(context, name)
+                    return {"CANCELLED"}
+
+            build_requested = self._requests_rig(file_path, combined_path is not None, target)
+            if target:
+                self._check_replacement(target)
+                if build_requested and target.control_rig and control_rig_integration.get_api(context) is not None:
+                    self.report(
+                        {"WARNING"},
+                        f'Import cancelled. "{target.name}" already has a control rig. Remove it first, or turn off '
+                        "Control Rig to perform a normal DNA reimport.",
+                    )
+                    return {"CANCELLED"}
             if combined_path:
                 manifest, partitions = materialize(combined_path)
                 file_path = partitions["head"]
-                document_name = manifest["name"]
+                instance_name = instance_name or manifest["name"]
         except (ValueError, RuntimeError, OSError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
 
-        # we don't want to evaluate the dependency graph while importing the DNA
-        window_manager_properties.evaluate_dependency_graph = False
-        component = get_meta_human_component(
-            file_path=file_path,
-            properties=self.properties,  # type: ignore[arg-type]
-            name=document_name,
-        )
+        settings = utilities.get_addon_window_manager_properties(context)
+        evaluate = settings.evaluate_dependency_graph
+        settings.evaluate_dependency_graph = False
+        try:
+            component = get_meta_human_component(
+                file_path=file_path,
+                properties=self.properties,  # type: ignore[arg-type]
+                name=instance_name,
+            )
+            if target:
+                # Drivers must release their original RNA objects before ingest replaces them.
+                controller.release(target)
+                scene.rig_instance_list_active_index = scene.rig_instance_list.find(target.name)
+            body_imported = self._import_components(component, file_path, combined_path, manifest)
+        finally:
+            settings.evaluate_dependency_graph = evaluate
+        if body_imported is None:
+            return {"CANCELLED"}
+
+        ops = utilities.get_addon_ops_module()
+        ops.force_evaluate()
+        if build_requested:
+            self._build_control_rig(context, component.rig_instance, body_imported)
+        ops.metrics_collection_consent("INVOKE_DEFAULT")
+        return {"FINISHED"}
+
+    def _import_components(
+        self,
+        component: CharacterComponentHead | CharacterComponentBody,
+        file_path: Path,
+        combined_path: Path | None,
+        manifest: dict | None,
+    ) -> bool | None:
+        """Return whether a usable body was imported, or None if ingest failed."""
         # if the component is a head, we import the body first if the user has selected the option
         body_file = file_path.parent / "body.dna"
-        kind = "combined" if combined_path else component.component_type
-        has_body_file = body_file.is_file()
-        includes_body = importer.imports_body(kind, self.properties.include_body, has_body_file)
         body_component = component if component.component_type == "body" else None
-        if includes_body and component.component_type == "head" and has_body_file:
+        if component.component_type == "head" and (combined_path or self.include_body) and body_file.is_file():
             body_component = get_meta_human_component(
                 file_path=body_file,
                 properties=self.properties,  # type: ignore[arg-type]
@@ -1119,7 +1200,7 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
             logger.info(f'Finished importing "{body_file}"')
             if not valid:
                 self.report({"ERROR"}, message)
-                return {"CANCELLED"}
+                return None
             self.report({"INFO"}, message)
 
         # now we can import the chosen .dna file
@@ -1127,14 +1208,13 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         logger.info(f'Finished importing "{self.filepath}"')
         if not valid:
             self.report({"ERROR"}, message)
-            return {"CANCELLED"}
+            return None
         self.report({"INFO"}, message)
 
-        build_requested = includes_body and request_rig
         # A reimport can reuse an instance with existing meshes. Verify the body
         # produced by this import before document finalization remaps its mesh.
         body_imported = False
-        if build_requested and body_component is not None and body_component.component_type == "body":
+        if body_component is not None and body_component.component_type == "body":
             mesh = body_component.rig_instance.body_mesh
             rig = body_component.dna_importer.rig_object
             body_imported = bool(rig and rig.data.bones and mesh and mesh.parent == rig and mesh.data.vertices)
@@ -1145,19 +1225,11 @@ class ImportCharacterDna(bpy.types.Operator, importer.ImportAsset, CharacterImpo
         finish_import(
             component.rig_instance,
             combined_path,
-            manifest if combined_path else None,
+            manifest,
             import_mesh=self.properties.import_mesh,
         )
         callbacks.update_head_output_items(None, bpy.context)  # type: ignore[arg-type]
-        # now we can evaluate the dependency graph again
-        window_manager_properties.evaluate_dependency_graph = True
-        ops = utilities.get_addon_ops_module()
-        ops.force_evaluate()
-        if build_requested:
-            self._build_control_rig(context, component.rig_instance, body_imported)
-        ops.metrics_collection_consent("INVOKE_DEFAULT")
-
-        return {"FINISHED"}
+        return body_imported
 
     @classmethod
     def poll(cls, _: "Context") -> bool:
