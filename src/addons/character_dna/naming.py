@@ -14,11 +14,21 @@ def _swap_side_token(side_token: str) -> str:
     case and any surrounding characters. Handles the whole-word ``left`` /
     ``right`` convention as well as single ``l`` / ``r`` letters (e.g. ``_L_``,
     ``_L``, ``L``, ``_left``)."""
+
+    def swap_word(match: re.Match[str]) -> str:
+        word = match.group()
+        opposite = "right" if word.lower() == "left" else "left"
+        if word.isupper():
+            return opposite.upper()
+        if word.istitle():
+            return opposite.title()
+        return opposite
+
     lowered = side_token.lower()
     if "left" in lowered:
-        return re.sub("left", "right", side_token, flags=re.IGNORECASE)
+        return re.sub("left", swap_word, side_token, flags=re.IGNORECASE)
     if "right" in lowered:
-        return re.sub("right", "left", side_token, flags=re.IGNORECASE)
+        return re.sub("right", swap_word, side_token, flags=re.IGNORECASE)
     return side_token.translate(str.maketrans("LlRr", "RrLl"))
 
 
