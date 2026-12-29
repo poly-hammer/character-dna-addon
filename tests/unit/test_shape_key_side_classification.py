@@ -579,6 +579,24 @@ def test_classify_center(name: str) -> None:
     assert classify_side_by_regex(name, DEFAULT_SIDE_MIRROR_REGEX, known) == "C"
 
 
+@pytest.mark.parametrize(
+    ("left", "right", "pattern"),
+    [
+        ("brow_Left", "brow_Right", DEFAULT_SIDE_MIRROR_REGEX),
+        ("brow_Left_outer", "brow_Right_outer", DEFAULT_SIDE_MIRROR_REGEX),
+        ("brow_left", "brow_right", DEFAULT_SIDE_MIRROR_REGEX),
+        ("brow_LEFT", "brow_RIGHT", r"(?P<side>_(?i:left|right))$"),
+    ],
+)
+def test_word_side_mirror_preserves_case(left: str, right: str, pattern: str) -> None:
+    known = {left, right}
+    assert regex_side_mirror(left, pattern) == right
+    assert regex_side_mirror(right, pattern) == left
+    assert classify_side_by_regex(left, pattern, known) == "L"
+    assert classify_side_by_regex(right, pattern, known) == "R"
+    assert classify_side_by_regex(left, pattern, {left}) == "C"
+
+
 def test_classify_orphan_falls_through_to_center() -> None:
     """Twin-exists gate: drop a right twin from the known set and its left
     partner must fall back to center."""
