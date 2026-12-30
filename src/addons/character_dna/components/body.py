@@ -60,6 +60,7 @@ class CharacterComponentBody(CharacterComponentBase):
             )
 
     def ingest(self, align: bool = True, constrain: bool = True) -> tuple[bool, str]:
+        had_body = self.rig_instance.body_rig is not None
         valid, message = self.dna_importer.run()
         self.rig_instance.body_rig = self.dna_importer.rig_object
 
@@ -74,7 +75,12 @@ class CharacterComponentBody(CharacterComponentBase):
             self.rig_instance.body_initialize()
             self.assign_bone_collections()
 
-        if self.body_rig_object and self.body_mesh_object and len(self.scene_properties.rig_instance_list) > 1:
+        if (
+            not had_body
+            and self.body_rig_object
+            and self.body_mesh_object
+            and len(self.scene_properties.rig_instance_list) > 1
+        ):
             # if this isn't the first rig, move it to the right of the last body mesh
             last_instance = self.scene_properties.rig_instance_list[-2]
             if last_instance.body_mesh:

@@ -6,8 +6,10 @@ from unittest.mock import Mock
 import bpy
 import pytest
 
-from character_dna import control_rig_integration
+from character_dna import control_rig_integration, operators
 from character_dna.dna_io import document
+from character_dna.dna_io.importer import DNAImporter
+from character_dna.runtime import engine
 from character_dna.ui import importer
 
 
@@ -165,6 +167,117 @@ def test_build_reimport_preserves_bound_body(empty_character_scene, compact_dna,
     assert instance.control_rig == control and instance.body_rig == body and instance.body_mesh == mesh
     assert body.pose.bones[0].constraints.get(constraint.name).target == control
     api.build_import_control_rig.assert_not_called()
+
+
+def test_new_instance_name_avoids_existing_rigs_before_import(empty_character_scene, compact_dna):
+    options = {
+        "filepath": str(compact_dna / "body.dna"),
+        "import_face_board": False,
+        "import_materials": False,
+    }
+    rigs = empty_character_scene.character_dna.rig_instance_list
+    assert bpy.ops.character_dna.import_dna(**options) == {"FINISHED"}
+    name = rigs[0].name
+    body = rigs[0].body_rig
+    control = bpy.data.objects.new("Existing controls", bpy.data.armatures.new("Existing controls"))
+    empty_character_scene.collection.objects.link(control)
+    rigs[0].control_rig = control
+    for suffix in ("_001", "_002"):
+        assert bpy.ops.character_dna.import_dna(**options, new_instance_name=name) == {"FINISHED"}
+        assert rigs[-1].name == name + suffix
+        assert rigs[-1].body_rig != body and rigs[-1].control_rig is None
+        assert rigs[0].body_rig == body and rigs[0].control_rig == control
+    assert len({rig.body_rig for rig in rigs}) == 3
+
+
+def test_duplicate_prompt_carries_file_browser_settings():
+    settings = {"filepath": "head.dna", "include_body": False, "import_lod3": True, "import_materials": False}
+    properties = SimpleNamespace(
+        bl_rna=SimpleNamespace(properties=[SimpleNamespace(identifier=k) for k in (*settings, "control_rig_type")]),
+        is_property_set=settings.__contains__,
+    )
+    operator = SimpleNamespace(properties=properties, **settings)
+    menu = Mock()
+    replace, create = SimpleNamespace(), SimpleNamespace()
+    menu.layout.operator.side_effect = [replace, create]
+    context = Mock()
+    operators.ImportCharacterDna._prompt_duplicate(operator, context, "Ada")
+    draw = context.window_manager.popup_menu.call_args.args[0]
+    draw(menu, context)
+    assert menu.layout.operator_context == "EXEC_DEFAULT"
+    assert vars(replace) == {**settings, "replace_instance": "Ada"}
+    assert vars(create) == {**settings, "new_instance_name": "Ada"}
+
+
+@pytest.mark.parametrize("include_body", [False, True])
+def test_confirmed_head_reimport_keeps_animation_and_bindings(
+    empty_character_scene, compact_dna, tmp_path, monkeypatch, include_body
+):
+    options = {"import_face_board": False, "import_materials": False}
+    assert bpy.ops.character_dna.import_dna(filepath=str(compact_dna / "head.dna"), **options) == {"FINISHED"}
+    instances = empty_character_scene.character_dna.rig_instance_list
+    instance = instances[0]
+    head, body = instance.head_rig, instance.body_rig
+    old_head, old_body = instance.head_mesh.session_uid, instance.body_mesh.session_uid
+    control = bpy.data.objects.new("Existing controls", bpy.data.armatures.new("Existing controls"))
+    empty_character_scene.collection.objects.link(control)
+    instance.control_rig = control
+    control.keyframe_insert(data_path="location", frame=1)
+    action = control.animation_data.action
+    bone = body.pose.bones[0].name
+    constraint = body.pose.bones[bone].constraints.new("COPY_TRANSFORMS")
+    constraint.target = control
+    constraint_name = constraint.name
+    api = Mock()
+    monkeypatch.setattr(control_rig_integration, "get_api", lambda _: api)
+    for filename in ("head.dna", "body.dna", "ExportManifest.json"):
+        (tmp_path / filename).write_bytes((compact_dna / filename).read_bytes())
+    assert bpy.ops.character_dna.import_dna(
+        filepath=str(tmp_path / "head.dna"),
+        replace_instance=instance.name,
+        include_body=include_body,
+        build_control_rig=True,
+        **options,
+    ) == {"FINISHED"}
+    assert len(instances) == 1
+    assert instance.head_rig == head and instance.body_rig == body
+    assert instance.head_mesh.session_uid != old_head
+    assert (instance.body_mesh.session_uid != old_body) == include_body
+    assert instance.control_rig == control and control.animation_data.action == action
+    assert body.pose.bones[bone].constraints[constraint_name].target == control
+    assert not engine.errors()
+    assert engine.active(instance) and len(engine.carriers(instance)) == len(engine.carriers())
+    api.build_import_control_rig.assert_not_called()
+
+
+def test_stale_replace_choice_cannot_target_a_different_rig(empty_character_scene, compact_dna):
+    options = {"filepath": str(compact_dna / "body.dna"), "import_face_board": False, "import_materials": False}
+    assert bpy.ops.character_dna.import_dna(**options) == {"FINISHED"}
+    instances = empty_character_scene.character_dna.rig_instance_list
+    original = instances[0].body_rig
+    with pytest.raises(RuntimeError, match="no longer matches"):
+        bpy.ops.character_dna.import_dna(replace_instance="Another character", **options)
+    assert len(instances) == 1 and instances[0].body_rig == original
+
+
+def test_reimport_releases_native_drivers_before_removing_the_rig(empty_character_scene, compact_dna, monkeypatch):
+    options = {"filepath": str(compact_dna / "head.dna"), "import_face_board": False, "import_materials": False}
+    assert bpy.ops.character_dna.import_dna(**options) == {"FINISHED"}
+    instance = empty_character_scene.character_dna.rig_instance_list[0]
+    original = instance.body_rig
+    assert engine.active(instance) and engine.carriers(instance)
+    create_rig = DNAImporter.create_rig_object
+
+    def check_release(importer):
+        if importer._component_type == "body":
+            assert instance.body_rig == original
+            assert not engine.carriers(instance)
+        return create_rig(importer)
+
+    monkeypatch.setattr(DNAImporter, "create_rig_object", check_release)
+    assert bpy.ops.character_dna.import_dna(**options) == {"FINISHED"}
+    assert engine.active(instance) and not engine.errors()
+    assert len(engine.carriers(instance)) == len(engine.carriers())
 
 
 @pytest.mark.parametrize(("build", "enabled"), [(False, True), (True, False)])

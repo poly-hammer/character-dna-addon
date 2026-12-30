@@ -81,6 +81,7 @@ class CharacterComponentHead(CharacterComponentBase):
             )
 
     def ingest(self, align: bool = True, constrain: bool = True) -> tuple[bool, str]:
+        had_head = self.rig_instance.head_rig is not None
         valid, message = self.dna_importer.run()
         self.rig_instance.head_rig = self.dna_importer.rig_object
 
@@ -97,7 +98,9 @@ class CharacterComponentHead(CharacterComponentBase):
             if self.dna_import_properties.import_face_board:
                 face_board_object = utilities.duplicate_face_board(name=self.name)
         else:
-            face_board_object = next(i.face_board for i in self.scene_properties.rig_instance_list if i.face_board)
+            face_board_object = self.rig_instance.face_board or next(
+                i.face_board for i in self.scene_properties.rig_instance_list if i.face_board
+            )
 
         # set the references on the rig instance
         self.rig_instance.head_mesh = self.head_mesh_object
@@ -123,7 +126,7 @@ class CharacterComponentHead(CharacterComponentBase):
                 if align:
                     _align_head_rig_to_body(self.head_rig_object, self.body_rig_object)
             # if this isn't the first rig, move it to the right of the last head mesh
-            elif len(self.scene_properties.rig_instance_list) > 1:
+            elif not had_head and len(self.scene_properties.rig_instance_list) > 1:
                 last_instance = self.scene_properties.rig_instance_list[-2]
                 if last_instance.head_mesh:
                     self.head_rig_object.location.x = utilities.get_bounding_box_left_x(last_instance.head_mesh) - (
